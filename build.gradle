@@ -54,6 +54,10 @@ neoForge {
         // 名字随便填）。用 `runClient` 起来，再用 RCON 从控制台造 die/成就。
         client {
             client()
+            // ⚠️ **客户端必须单独一个游戏目录**：默认与服务端共用 run/，
+            // 两个进程会同时往同一个 logs/latest.log 写，日志被并发写**互相覆盖、
+            // 拼成断行**（实测），于是「读服务端日志做判定」变得不可靠。
+            gameDirectory = project.file('run-client')
             programArguments.addAll '--username', 'FreshProbe',
                     '--quickPlayMultiplayer', '127.0.0.1:25565'
         }

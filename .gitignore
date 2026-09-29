@@ -3,6 +3,7 @@ build/
 *.jar
 !gradle/wrapper/gradle-wrapper.jar
 run/
+run-client/
 
 # ModDevGradle 自动生成的启动配置，内含**本机绝对路径**（且把路径里的 & 转义成 &）
 .vscode/
@@ -26,3 +27,6 @@ PLAN.md
 # Python
 __pycache__/
 *.pyc
+
+# 截图（GDI 抓的 BMP，体积大且是过程产物）
+shot_*.png

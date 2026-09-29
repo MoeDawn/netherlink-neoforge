@@ -4,10 +4,6 @@ Minecraft **NeoForge** 服务端模组，与 [AstrBot 侧的 NetherLink 插件](
 
 **必须先装好 AstrBot 侧插件**，本模组才能工作（它是客户端，主动连入 AstrBot）。
 
-> 📌 另有 [Paper / Purpur / Folia 版](https://github.com/MoeDawn/netherlink-plugin) 与
-> [Fabric 版](https://github.com/MoeDawn/netherlink-fabric)。
-> 三个版本**协议完全相同**，接同一个 AstrBot 插件，服务端不用改配置。
-
 ---
 
 ## 功能
@@ -98,11 +94,8 @@ Minecraft **NeoForge** 服务端模组，与 [AstrBot 侧的 NetherLink 插件](
 | 进服 / 退服 / 死亡上报 | ✅ 已验证 |
 | 成就上报 | ✅ 已验证（配方解锁与根成就均正确过滤） |
 | 配置生成与生效 | ✅ 已验证 |
-| 聊天（含唤醒词分流） | ⚠️ 已实现，仅编译验证 |
-
-> ⚠️ **聊天**目前只做了编译验证。它是唯一没法用控制台指令模拟的事件，只能靠真人
-> 敲键盘，而自动化脚本在本机拿不到窗口焦点。上手前建议先在测试服上敲一句
-> `ai 你好`，确认 AI 有回应。
+| QQ → 游戏广播（§ 染色码渲染） | ✅ 已验证 |
+| 玩家聊天上报（含唤醒词分流） | ⚠️ 已实现，仅编译验证 |
 
 ---
 
