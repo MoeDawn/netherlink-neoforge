@@ -79,6 +79,15 @@ public class NetherLinkNeoForge {
     /** 握手时上报的服务器标识。 */
     private String serverName = SERVER_NAME;
 
+    /** 动作层（确认卡 + steps 执行 + 点击回调）。服务端启动后非 null。 */
+    private ActionFlow actionFlow;
+    /** 查背包（inspect）。 */
+    private InspectFlow inspectFlow;
+    /** 本地菜单。 */
+    private MenuFlow menuFlow;
+    /** 物品基石（解析 id[组件] / 槽位 / 计数 / 合并）。 */
+    private ItemTool itemTool;
+
     public NetherLinkNeoForge(IEventBus modEventBus, ModContainer modContainer) {
         INSTANCE = this;
         // ⚠️ 注册到**游戏事件总线**（NeoForge.EVENT_BUS），不是 modEventBus——
@@ -114,6 +123,11 @@ public class NetherLinkNeoForge {
         // （见 main.py 的 `server_id = bound_id or reported`）。传常量的话
         // 多服会全部自称 "mc"，互相顶掉连接。Paper 端一直用的是配置。
         this.serverName = cfg.serverName;
+        this.itemTool = new ItemTool(server);
+        this.actionFlow = new ActionFlow(server, itemTool);
+        this.inspectFlow = new InspectFlow(server);
+        this.menuFlow = new MenuFlow(server, actionFlow, itemTool);
+        applyMenuConfig(cfg);
 
         wsClient = new AstrBotWsClient(LOGGER, mainThread,
                 cfg.host, cfg.port, cfg.token, this.serverName);
@@ -168,6 +182,9 @@ public class NetherLinkNeoForge {
 
     @SubscribeEvent
     public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (menuFlow != null && event.getEntity() instanceof ServerPlayer sp) {
+            menuFlow.onQuit(sp);
+        }
         report("leave", nameOf(event.getEntity()));
     }
 
@@ -179,6 +196,12 @@ public class NetherLinkNeoForge {
         // （那边取的是 AsyncChatEvent 的 message() / signedContent()）。
         // 不用 event.getMessage()——那是**渲染后**的 Component（含队伍前缀等）。
         String text = event.getRawText();
+        // ---- 本地菜单优先（整条相等，排在唤醒词之前；触发后就地消费不上报）----
+        if (menuFlow != null && menuFlow.isTrigger(text)) {
+            mainThread.execute(() -> menuFlow.openMainMenu(event.getPlayer()));
+            event.setCanceled(true);
+            return;
+        }
 
         for (String prefix : wakePrefixes) {
             if (text.startsWith(prefix)) {
@@ -288,7 +311,7 @@ public class NetherLinkNeoForge {
     }
 
     /** 网络发送切到 IO 线程，别占着服务端主线程。 */
-    private void sendAsync(JsonObject payload) {
+    void sendAsync(JsonObject payload) {
         final String json = payload.toString();
         mainThread.executeAsync(() -> {
             AstrBotWsClient c = wsClient;
@@ -310,6 +333,12 @@ public class NetherLinkNeoForge {
             switch (type) {
                 case "chat", "bot_reply" -> broadcastLine(data);
                 case "command" -> runCommand(data);
+                case "action_offer" -> {
+                    if (actionFlow != null) actionFlow.handleActionOffer(data);
+                }
+                case "inspect" -> {
+                    if (inspectFlow != null) inspectFlow.handleInspect(data);
+                }
                 default -> {
                     // hello 应答 / 未知类型，忽略
                 }
@@ -321,12 +350,78 @@ public class NetherLinkNeoForge {
 
     /** 下行整行文本：AstrBot 已渲染好（含 § 染色码），这里解析后广播。 */
     private void broadcastLine(JsonObject data) {
+        // `parts` 是**结构化**的那份（可选）：物品能染色 + 带 show_item 悬停；
+        // 没有就照旧吃 legacy 文本（与 Paper / Fabric 端同口径）。
+        if (data.has("parts")) {
+            renderParts(data.getAsJsonArray("parts"));
+            return;
+        }
         String line = data.has("line") ? data.get("line").getAsString() : "";
         if (line.isEmpty() || server == null) {
             return;
         }
         Component component = LegacyText.parse(line);
         server.getPlayerList().broadcastSystemMessage(component, false);
+    }
+
+    /**
+     * 把 AstrBot 下发的结构化部件渲染成组件并广播（与 Paper / Fabric 端 renderParts 同口径）。
+     * · text 部件：legacy 解析（带 § 码）· items 部件：蓝色 + show_item 悬停（count 夹 99）
+     */
+    private void renderParts(com.google.gson.JsonArray parts) {
+        net.minecraft.network.chat.MutableComponent out = Component.empty();
+        for (com.google.gson.JsonElement pe : parts) {
+            if (!pe.isJsonObject()) {
+                continue;
+            }
+            JsonObject p = pe.getAsJsonObject();
+            String type = p.has("type") ? p.get("type").getAsString() : "text";
+            if ("items".equals(type) && p.has("items")) {
+                for (com.google.gson.JsonElement ie : p.getAsJsonArray("items")) {
+                    JsonObject it = ie.getAsJsonObject();
+                    int n0 = it.has("count") ? it.get("count").getAsInt() : 1;
+                    if (!it.has("id")) {
+                        String only = it.has("name") ? it.get("name").getAsString() : "?";
+                        out.append(Component.literal("⌜" + only + "⌝ ×" + n0)
+                                .withStyle(net.minecraft.ChatFormatting.AQUA));
+                        continue;
+                    }
+                    String id = it.get("id").getAsString();
+                    int n = n0;
+                    String name = it.has("name") && !it.get("name").getAsString().isEmpty()
+                            ? it.get("name").getAsString() : id;
+                    String comps = it.has("components") && !it.get("components").isJsonNull()
+                            ? it.get("components").getAsString() : "";
+                    String full = id.contains(":") ? id : "minecraft:" + id;
+                    net.minecraft.world.item.ItemStack show = comps.isEmpty()
+                            ? net.minecraft.world.item.ItemStack.EMPTY
+                            : (itemTool != null ? itemTool.buildItem(full, 1, comps)
+                                    : net.minecraft.world.item.ItemStack.EMPTY);
+                    if (show.isEmpty()) {
+                        show = itemTool != null ? itemTool.buildItem(full,
+                                Math.max(1, Math.min(n, 99)), "")
+                                : net.minecraft.world.item.ItemStack.EMPTY;
+                    }
+                    net.minecraft.network.chat.MutableComponent chunk =
+                            Component.literal("⌜" + name + "⌝ ×" + n)
+                                    .withStyle(net.minecraft.ChatFormatting.AQUA);
+                    if (!show.isEmpty()) {
+                        final net.minecraft.world.item.ItemStack fshow = show;
+                        chunk = chunk.withStyle(style -> style
+                                .withHoverEvent(new net.minecraft.network.chat.HoverEvent.ShowItem(
+                                        new net.minecraft.world.item.ItemStackTemplate(
+                                                fshow.getItem().builtInRegistryHolder(),
+                                                Math.max(1, Math.min(n, 99)),
+                                                fshow.getComponentsPatch()))));
+                    }
+                    out.append(chunk);
+                }
+            } else if (p.has("text")) {
+                out.append(LegacyText.parse(p.get("text").getAsString()));
+            }
+        }
+        final Component rendered = out;
+        mainThread.execute(() -> server.getPlayerList().broadcastSystemMessage(rendered, false));
     }
 
     /**
@@ -365,6 +460,50 @@ public class NetherLinkNeoForge {
             // （Paper 端踩过：那边曾无条件报 ok=true）。
             sendCommandResult(id, false, "执行异常: " + e.getMessage());
         }
+    }
+
+    /**
+     * NeoForge 有现成的自定义点击事件（原版 26.3 的 ClickEvent.Custom 通道）——
+     * Fabric 端要 mixin 拦截，这里直接订阅即可。带 player、可取消。
+     */
+    @SubscribeEvent
+    public void onCustomClickAction(
+            net.neoforged.neoforge.event.entity.player.CustomClickActionEvent event) {
+        try {
+            if (!event.getIdentifier().getNamespace().equals("netherlink")) {
+                return;   // 不是我们的，走原版逻辑
+            }
+            event.setCanceled(true);
+            if (actionFlow == null) {
+                return;
+            }
+            actionFlow.onClick(event.getPlayer(), event.getIdentifier(),
+                    java.util.Optional.ofNullable(event.getPayload()));
+        } catch (Exception e) {
+            LOGGER.warn("处理自定义点击失败（忽略）: {}", e.getMessage());
+        }
+    }
+
+    /** 按名字查在线玩家。 */
+    public ServerPlayer findPlayer(String name) {
+        return server == null ? null : server.getPlayerList().getPlayerByName(name);
+    }
+
+    /** 供服务层用的主线程调度。 */
+    void runOnMainThread(Runnable r) {
+        mainThread.execute(r);
+    }
+
+    /** 把配置里的菜单键套到 MenuFlow（键缺失用默认值）。 */
+    private void applyMenuConfig(NetherLinkConfig cfg) {
+        MenuFlow.MenuConfig m = menuFlow.config();
+        m.enable = cfg.menuEnable;
+        m.triggers = parsePrefixes(cfg.menuTriggersRaw);
+        if (!cfg.menuTitle.isEmpty()) m.title = cfg.menuTitle;
+        if (!cfg.menuItemTeleportPlayer.isEmpty()) m.itemTeleportPlayer = cfg.menuItemTeleportPlayer;
+        if (!cfg.menuItemTeleportDeath.isEmpty()) m.itemTeleportDeath = cfg.menuItemTeleportDeath;
+        if (!cfg.menuItemShowItem.isEmpty()) m.itemShowItem = cfg.menuItemShowItem;
+        m.cooldownSec = cfg.menuCooldownSec;
     }
 
     private void sendCommandResult(String id, boolean ok, String output) {
