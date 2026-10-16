@@ -353,7 +353,11 @@ public class NetherLinkNeoForge {
         // `parts` 是**结构化**的那份（可选）：物品能染色 + 带 show_item 悬停；
         // 没有就照旧吃 legacy 文本（与 Paper / Fabric 端同口径）。
         if (data.has("parts")) {
-            renderParts(data.getAsJsonArray("parts"));
+            // 🔴 `player` 是**被服务的玩家名**（2026-10-16 加）：播报里的
+            //    槽位条目（如 `modify_item` 的 `⌜旧剑⌝`）只有槽位名，本端得知道
+            //    是谁的槽位才能把那件**真实物品**读出来造 hover。
+            String who = data.has("player") ? data.get("player").getAsString() : "";
+            renderParts(data.getAsJsonArray("parts"), who);
             return;
         }
         String line = data.has("line") ? data.get("line").getAsString() : "";
@@ -368,8 +372,12 @@ public class NetherLinkNeoForge {
      * 把 AstrBot 下发的结构化部件渲染成组件并广播（与 Paper / Fabric 端 renderParts 同口径）。
      * · text 部件：legacy 解析（带 § 码）· items 部件：蓝色 + show_item 悬停（count 夹 99）
      */
-    private void renderParts(com.google.gson.JsonArray parts) {
+    private void renderParts(com.google.gson.JsonArray parts, String who) {
         net.minecraft.network.chat.MutableComponent out = Component.empty();
+        // 玩家名 → ServerPlayer（读槽位要用）。拿不到就退化成纯文本（老行为）。
+        final net.minecraft.server.level.ServerPlayer owner =
+                (who == null || who.isEmpty() || server == null) ? null
+                        : server.getPlayerList().getPlayerByName(who);
         for (com.google.gson.JsonElement pe : parts) {
             if (!pe.isJsonObject()) {
                 continue;
@@ -380,8 +388,38 @@ public class NetherLinkNeoForge {
                 for (com.google.gson.JsonElement ie : p.getAsJsonArray("items")) {
                     JsonObject it = ie.getAsJsonObject();
                     int n0 = it.has("count") ? it.get("count").getAsInt() : 1;
+                    // 条目可能没有 id（槽位寻址出来的）—— 只能当纯文本，别 NPE
+                    //    ⚠ 2026-10-16 补：帧里带了 `player` 且条目带 `slot` 时，
+                    //    去读那格**真实物品** —— 那样 `modify_item` 的
+                    //    `⌜旧剑⌝` 既能拿到真名字，也能挂上真实 hover。
                     if (!it.has("id")) {
-                        String only = it.has("name") ? it.get("name").getAsString() : "?";
+                        net.minecraft.world.item.ItemStack real =
+                                net.minecraft.world.item.ItemStack.EMPTY;
+                        if (owner != null && it.has("slot") && itemTool != null) {
+                            try {
+                                real = ItemTool.readSlot(owner, it.get("slot").getAsString());
+                            } catch (Exception e) {
+                                real = net.minecraft.world.item.ItemStack.EMPTY;
+                            }
+                        }
+                        String only = it.has("name") && !it.get("name").getAsString().isEmpty()
+                                ? it.get("name").getAsString() : "?";
+                        if (real != null && !real.isEmpty()) {
+                            String realName = ItemTool.plain(real.getHoverName());
+                            if (realName != null && !realName.isEmpty()) {
+                                only = realName;
+                            }
+                            final net.minecraft.world.item.ItemStack freal = real;
+                            out.append(Component.literal("⌜" + only + "⌝ ×" + n0)
+                                    .withStyle(net.minecraft.ChatFormatting.AQUA)
+                                    .withStyle(style -> style.withHoverEvent(
+                                            new net.minecraft.network.chat.HoverEvent.ShowItem(
+                                                    new net.minecraft.world.item.ItemStackTemplate(
+                                                            freal.getItem().builtInRegistryHolder(),
+                                                            Math.max(1, Math.min(n0, 99)),
+                                                            freal.getComponentsPatch())))));
+                            continue;
+                        }
                         out.append(Component.literal("⌜" + only + "⌝ ×" + n0)
                                 .withStyle(net.minecraft.ChatFormatting.AQUA));
                         continue;
@@ -401,6 +439,14 @@ public class NetherLinkNeoForge {
                         show = itemTool != null ? itemTool.buildItem(full,
                                 Math.max(1, Math.min(n, 99)), "")
                                 : net.minecraft.world.item.ItemStack.EMPTY;
+                    }
+                    // 🔴 名字再回落一道（2026-10-16）：AstrBot 没给 name 且
+                    //    物品没改过名时用**物品的本地化名**，别在公屏上打英文 ID。
+                    if (show != null && !show.isEmpty()) {
+                        String nicer = ItemTool.plain(show.getHoverName());
+                        if (nicer != null && !nicer.isEmpty()) {
+                            name = nicer;
+                        }
                     }
                     net.minecraft.network.chat.MutableComponent chunk =
                             Component.literal("⌜" + name + "⌝ ×" + n)

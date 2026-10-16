@@ -119,7 +119,7 @@ cd netherlink-neoforge
 ./build.cmd          # Windows
 ```
 
-产物：`build/libs/netherlink-neoforge-0.0.1.jar`
+产物：`build/libs/netherlink-neoforge-0.0.2.jar`
 
 > ⚠️ 若所在网络**无法直连 `maven.neoforged.net`**：`build.cmd` 已内置
 > `tools/neoforge-mirror.init.gradle`，会把依赖重定向到官方分发渠道

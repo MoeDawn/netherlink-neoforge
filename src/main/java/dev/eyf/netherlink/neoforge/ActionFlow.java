@@ -190,9 +190,10 @@ public final class ActionFlow {
                         JsonObject it = ie.getAsJsonObject();
                         String id = it.has("id") ? it.get("id").getAsString() : "";
                         int n = it.has("count") ? it.get("count").getAsInt() : 1;
-                        String disp = it.has("name") && !it.get("name").getAsString().isEmpty()
-                                ? it.get("name").getAsString() : id;
                         ItemStack show = cardItemStack(player, line, it, id, n, slotCache);
+                        // 名字回落链（2026-10-16）：有 custom_name 就用它，
+                        // 没有才用 AI 给的兜底名，再没有就用物品的本地化名。
+                        String disp = cardItemName(it, show, id);
                         // 🔴 show 为 EMPTY 时不能造 ItemStackTemplate(对 AIR 抛
                         //    IllegalStateException)—— 整张卡会渲染失败(真机踩过)。
                         //    空物品退回纯文本, 卡片宁可少个悬停也不能发不出去。
@@ -229,6 +230,54 @@ public final class ActionFlow {
             NetherLinkNeoForge.LOGGER.warn("渲染确认卡失败（{}）",
                     player.getScoreboardName(), e);
         }
+    }
+
+    /**
+     * 一个物品条目该显示的中文名（回落链，与 Paper 同口径，2026-10-16）。
+     *
+     * ① frame 里的 `name`（AstrBot 已解析 display_name / fallback_display_name）
+     * ② 物品自己的名字：`getHoverName()` —— 有 custom_name 就是它，
+     *    没有就是**物品的本地化名**（如「钻石剑」）
+     * ③ frame 里的 `fallback_display_name`
+     * ④ 原始 id
+     *
+     * ⚠️ 顺序是用户定的：**有 custom_name 就用 custom_name**，没有才用兜底名。
+     */
+    private static String cardItemName(JsonObject it, ItemStack stack, String id) {
+        // ① 物品自己的 custom_name —— **最高优先**：用户规格「有 custom_name
+        //    就用 custom_name，没有才用 fallback_display_name」。
+        //    ⚠️ 排在 AI 给的 `name` **之前**：改过名的剑该显示真名「龙鳞」，
+        //    而不是 AI 随口给的「钻石剑」。
+        //    `getHoverName()` 在**没有** custom_name 时会返回本地化名，
+        //    所以这里必须显式判 `CUSTOM_NAME` 组件，不能直接拿它比。
+        if (stack != null && !stack.isEmpty()
+                && stack.has(net.minecraft.core.component.DataComponents.CUSTOM_NAME)) {
+            String cn = ItemTool.plain(stack.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME));
+            if (cn != null && !cn.isEmpty()) {
+                return cn;
+            }
+        }
+        // ② AI 给的名字（`display_name`，给**新物品**起的名字）
+        String nm = it.has("name") && !it.get("name").getAsString().isEmpty()
+                ? it.get("name").getAsString() : "";
+        if (!nm.isEmpty()) {
+            return nm;
+        }
+        // ③ AI 给的兜底中文名
+        String fb = it.has("fallback_display_name")
+                && !it.get("fallback_display_name").getAsString().isEmpty()
+                ? it.get("fallback_display_name").getAsString() : "";
+        if (!fb.isEmpty()) {
+            return fb;
+        }
+        // ④ 本地化名（`getHoverName()` 在没有 custom_name 时给的就是它）
+        if (stack != null && !stack.isEmpty()) {
+            String real = ItemTool.plain(stack.getHoverName());
+            if (real != null && !real.isEmpty()) {
+                return real;
+            }
+        }
+        return id;
     }
 
     private void sendButtons(ServerPlayer player, int token, String ch, String xh) {
