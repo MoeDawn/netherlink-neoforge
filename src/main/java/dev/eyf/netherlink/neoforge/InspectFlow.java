@@ -52,13 +52,20 @@ public final class InspectFlow {
             }
             List<String> slots = new ArrayList<>(ItemTool.listingSlots(p));
             if (!fslot.isEmpty()) {
-                if (!ItemTool.allSlots().contains(fslot)) {
-                    reportInspect(rid, "槽位 " + fslot + " 不认识。可用："
-                            + String.join(" / ", ItemTool.allSlots()));
-                    return;
+                if ("inventory".equals(fslot)) {
+                    // 🔴 **整包别名**（2026-10-19）：只含主背包 9~35，
+                    //    不含快捷栏/装备/副手；要「身上全部」就不给 slot。
+                    slots.removeIf(sl -> !sl.startsWith("inventory."));
+                } else {
+                    if (!ItemTool.allSlots().contains(fslot)) {
+                        reportInspect(rid, "槽位 " + fslot + " 不认识。可用："
+                                + String.join(" / ", ItemTool.allSlots())
+                                + "（另可用 inventory 表示整个主背包）");
+                        return;
+                    }
+                    slots.clear();
+                    slots.add(fslot);
                 }
-                slots.clear();
-                slots.add(fslot);
             }
             List<String> lines = new ArrayList<>();
             for (String slot : slots) {
