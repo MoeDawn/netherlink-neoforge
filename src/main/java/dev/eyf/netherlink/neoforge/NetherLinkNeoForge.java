@@ -339,6 +339,10 @@ public class NetherLinkNeoForge {
                 case "inspect" -> {
                     if (inspectFlow != null) inspectFlow.handleInspect(data);
                 }
+                // 发卡前的快照：读槽位真实物品 + 试造物品（玩家还没看到卡）。
+                case "item_snapshot" -> {
+                    if (actionFlow != null) actionFlow.handleItemSnapshot(data);
+                }
                 default -> {
                     // hello 应答 / 未知类型，忽略
                 }
