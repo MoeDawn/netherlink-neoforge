@@ -1,34 +1,59 @@
 package dev.eyf.netherlink.neoforge;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.TextColor;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
 
 /**
- * 本地菜单（全在 MC 端完成，不经 AstrBot、不消耗好感、离线可用）。
+ * 本地菜单（全在 MC 端完成，离线可用；不消耗好感）。
  *
- * <p>与 Paper 端本地菜单一节逐条对应：触发词**整条相等**（排在唤醒词之前）、
- * 触发后就地消费不上报；按钮走 {@link ClickEvent.Custom}（NeoForge 有现成的 CustomClickActionEvent，连 mixin 都不用）。
- * 三项：传送到玩家 / 传送到死亡点 / 展示手上的物品。
+ * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词**整条相等**
+ * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报；主菜单四项：
+ * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；最下面一行是自己的好感
+ * 和「隐藏 / 公开」开关；玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
+ * 每行后面跟着那个玩家的好感（本人隐藏了的写明「已隐藏好感」）。
  *
- * <p>🔴 传送与展示**共用冷却闸门**（{@code menu-teleport-cooldown} 同值）——
- * 展示是全服广播，连点会刷屏（Paper 端 2026-10-15 修的同一个 bug，这边
- * 从第一天就带上闸门）。
+ * <p>好感只有 AstrBot 知道（{@code karma_update} 推来的副本，本端只显示）。
+ * 「谁隐藏了自己的好感」记在 {@code netherlink-menu-data.json}（按 UUID，重进服、重启都记得）。
+ *
+ * <p>按钮走 {@link ClickEvent.Custom}（见 CustomClickMixin）。
+ *
+ * <p>🔴 传送、展示与**赠送**共用冷却闸门（{@code menu-teleport-cooldown} 同值）——
+ * 后两个是全服广播，连点会刷屏。赠送先私聊确认（写明送什么、给谁），点「确认赠送」才动东西；
+ * 对方不用确认，背包满了掉在他脚边。
+ *
+ * <p>⚠️ 本文件与 NeoForge 端的同名文件只差包名与日志器；改任何一端时另一端同步。
  */
 public final class MenuFlow {
 
@@ -36,115 +61,339 @@ public final class MenuFlow {
     static final class MenuConfig {
         boolean enable = true;
         List<String> triggers = List.of("菜单", "menu", "メニュー");
-        String title = "✆ 菜单 ✆";
+        String title = "✦ 菜单 ✦";
         String itemTeleportPlayer = "传送到玩家";
         String itemTeleportDeath = "传送到死亡点";
         String itemShowItem = "展示手上的物品";
+        String itemGift = "赠送手上的物品";
+        boolean giftEnable = true;
         long cooldownSec = 3L;
+        int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
     }
+
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    private final MenuConfig cfg = new MenuConfig();
 
     /** 玩家 UUID → 上次动作毫秒时间戳。只在主线程访问，无需并发容器。 */
     private final Map<UUID, Long> lastAction = new ConcurrentHashMap<>();
 
+    /** 不想让别人在玩家列表里看到自己好感的玩家（UUID）。只在主线程访问。 */
+    private final Set<UUID> hiddenKarma = new HashSet<>();
+
+    /** 存盘的版本号：每改一次隐藏名单加一。晚到的旧写靠它放弃，不让旧名单盖掉新的。 */
+    private volatile int dataVersion;
+
     private final MinecraftServer server;
     private final ActionFlow actions;
     private final ItemTool items;
+    /** 游戏名 → 好感；AstrBot 还没推来就是 null。 */
+    private final Function<String, Integer> karmaOf;
+    /** 隐藏名单的存盘文件（{@code netherlink-menu-data.json}）。 */
+    private final Path dataFile;
 
-    MenuFlow(MinecraftServer server, ActionFlow actions, ItemTool items) {
+    MenuFlow(MinecraftServer server, ActionFlow actions, ItemTool items,
+             Function<String, Integer> karmaOf, Path dataFile) {
         this.server = server;
         this.actions = actions;
         this.items = items;
+        this.karmaOf = karmaOf;
+        this.dataFile = dataFile;
     }
-
-    /** 这条聊天是不是菜单触发词（整条相等）。 */
-    boolean isTrigger(String plain) {
-        return cfg.enable && cfg.triggers.contains(plain.strip());
-    }
-
-    private final MenuConfig cfg = new MenuConfig();
 
     MenuConfig config() {
         return cfg;
     }
 
+    /** 读隐藏名单（{@code netherlink-menu-data.json}）。没有这个文件、或它坏了，都当没人隐藏。 */
+    void loadData() {
+        hiddenKarma.clear();
+        if (!Files.isRegularFile(dataFile)) {
+            return;
+        }
+        try {
+            JsonObject o = JsonParser.parseString(
+                    Files.readString(dataFile, StandardCharsets.UTF_8)).getAsJsonObject();
+            if (o.has("hidden-karma") && o.get("hidden-karma").isJsonArray()) {
+                for (var e : o.getAsJsonArray("hidden-karma")) {
+                    try {
+                        hiddenKarma.add(UUID.fromString(e.getAsString()));
+                    } catch (IllegalArgumentException ignored) {
+                        // 坏了的条目跳过：一份有坏行的名单不该拖垮整个菜单
+                    }
+                }
+            }
+        } catch (Exception e) {
+            NetherLinkNeoForge.LOGGER.warn("读 menu-data.json 失败（当作没人隐藏）: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 把隐藏名单写回文件（按 UUID 排序，同一份名单每次写出来都一样）。
+     *
+     * <p>🔴 **写盘不占主线程**：名单在当前线程排好序、拷成一份列表，再交给后台线程。
+     * 后台线程之间不保证先后，所以带一个版本号（见 {@link #writeData}）。
+     */
+    private void saveData() {
+        final List<String> out = new ArrayList<>();
+        for (UUID id : new TreeSet<>(hiddenKarma)) {
+            out.add(id.toString());
+        }
+        final int version = ++dataVersion;
+        CompletableFuture.runAsync(() -> writeData(out, version));
+    }
+
+    /** 只在后台线程跑：把一份排好序的名单写进文件。写之前发现自己已经过时就不写。 */
+    private void writeData(List<String> out, int version) {
+        try {
+            if (version != dataVersion) {
+                return;         // 已有更新的名单在排队或已写完，这份不要盖回去
+            }
+            JsonObject o = new JsonObject();
+            JsonArray arr = new JsonArray();
+            for (String id : out) {
+                arr.add(id);
+            }
+            o.add("hidden-karma", arr);
+            Files.createDirectories(dataFile.getParent());
+            Files.writeString(dataFile, GSON.toJson(o) + "\n", StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            NetherLinkNeoForge.LOGGER.warn("写 menu-data.json 失败（隐藏开关重启后会丢）: {}", e.getMessage());
+        }
+    }
+
+    /** 这条聊天是不是菜单触发词（整条相等；英文不区分大小写，中文不受影响）。 */
+    boolean isTrigger(String plain) {
+        if (!cfg.enable || plain == null) {
+            return false;
+        }
+        String text = plain.strip();
+        for (String trigger : cfg.triggers) {
+            if (trigger.equalsIgnoreCase(text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 触发菜单：私聊主菜单（主线程）。 */
     void openMainMenu(ServerPlayer player) {
         try {
-            player.sendSystemMessage(styled(cfg.title, TextColor.fromRgb(0xFFAA00), true));
-            player.sendSystemMessage(menuRule());
+            player.sendSystemMessage(styled(cfg.title, 0xFFAA00, true).append(menuRule()));
             player.sendSystemMessage(Component.literal(" ")
-                    .append(menuButton(cfg.itemTeleportPlayer, 0x55FFFF,
-                            Component.literal("列出在线玩家，点击传送"),
-                            () -> sendPlayerMenu(player)))
+                    .append(menuButton(cfg.itemTeleportPlayer, 0x55FFFF, teleportPlayerHover(player),
+                            () -> sendPlayerMenu(player, 1, false)))
                     .append(Component.literal(" "))
-                    .append(menuButton(cfg.itemTeleportDeath, 0xFF55FF,
-                            Component.literal("传送到上次死亡位置"),
+                    .append(menuButton(cfg.itemTeleportDeath, 0xFF55FF, deathHover(player),
                             () -> teleportToDeath(player))));
-            // 第三项单独一行 —— 三个按钮挤一行会超宽
+            // 第三、四项各占一行 —— 几个按钮挤一行会超宽
             player.sendSystemMessage(Component.literal(" ")
                     .append(menuButton(cfg.itemShowItem, 0xFFFF55,
                             Component.literal("把手上的物品展示给全服"),
                             () -> showHeldItem(player))));
+            if (cfg.giftEnable) {
+                player.sendSystemMessage(Component.literal(" ")
+                        .append(menuButton(cfg.itemGift, 0xFFFF55,
+                                Component.literal("把手上的整组物品送给在线的玩家，对方不用确认"),
+                                () -> sendPlayerMenu(player, 1, true))));
+            }
+            sendKarmaLine(player);
         } catch (Exception e) {
             NetherLinkNeoForge.LOGGER.warn("发送菜单失败（{}）: {}",
                     player.getScoreboardName(), e.getMessage());
         }
     }
 
+    /** 主菜单最后一行：自己的好感（AstrBot 还没推来就直说）+ 隐藏 / 公开开关。 */
+    private void sendKarmaLine(ServerPlayer player) {
+        Integer karma = karmaOf.apply(player.getScoreboardName());
+        boolean hidden = hiddenKarma.contains(player.getUUID());
+        player.sendSystemMessage(Component.literal("")
+                .append(styled("  你的好感：", 0xAAAAAA, false))
+                .append(karma == null
+                        ? styled("还没同步，连上 AstrBot 后会更新", 0x555555, false)
+                        : styled(String.valueOf(karma), karmaColor(karma), false))
+                .append(Component.literal("   "))
+                .append(menuButton(hidden ? "公开我的好感" : "隐藏我的好感", 0xAAAAAA,
+                        Component.literal(hidden ? "点一下：别人在玩家列表里就能看到你的好感"
+                                : "点一下：别人在玩家列表里就看不到你的好感"),
+                        () -> toggleKarmaHidden(player))));
+    }
+
+    /** 切换「别人能不能在玩家列表里看到我的好感」，存盘后重开主菜单（开关和那句提示要换）。 */
+    private void toggleKarmaHidden(ServerPlayer player) {
+        UUID id = player.getUUID();
+        boolean hidden = !hiddenKarma.contains(id);
+        if (hidden) {
+            hiddenKarma.add(id);
+        } else {
+            hiddenKarma.remove(id);
+        }
+        saveData();
+        player.sendSystemMessage(Component.literal(hidden
+                ? "已隐藏：别人在玩家列表里看不到你的好感。"
+                : "已公开：别人在玩家列表里能看到你的好感。").withStyle(ChatFormatting.GRAY));
+        openMainMenu(player);
+    }
+
+    /** 分隔线（16 个 ✦，与前一个标题同行）。 */
     private static Component menuRule() {
-        return Component.literal(" ✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦")
+        return Component.literal(" ✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦")
                 .withStyle(ChatFormatting.DARK_GRAY);
     }
 
-    private static MutableComponent styled(String text, TextColor color, boolean bold) {
-        MutableComponent c = Component.literal(text).withStyle(style -> style.withColor(color));
+    private static MutableComponent styled(String text, int rgb, boolean bold) {
+        MutableComponent c = Component.literal(text).withStyle(style -> style.withColor(TextColor.fromRgb(rgb)));
         return bold ? c.withStyle(ChatFormatting.BOLD) : c;
     }
 
-    /** 带一次性点击回调的按钮。 */
+    /** 带一次性点击回调的按钮，文字悬停说明。 */
     private Component menuButton(String label, int rgb, Component hover, Runnable action) {
+        return menuButton(label, rgb, new HoverEvent.ShowText(hover), action);
+    }
+
+    /** 同上，但悬停事件由调用方给 —— 玩家列表用 show_entity，赠送确认用 show_item。 */
+    private Component menuButton(String label, int rgb, HoverEvent hover, Runnable action) {
         CompoundTag payload = new CompoundTag();
         payload.putString("k", actions.registerMenuAction(action));
-        return Component.literal(label)
+        return Component.literal("[ " + label + " ]")
                 .withStyle(style -> style
                         .withColor(TextColor.fromRgb(rgb))
                         .withBold(true)
                         .withClickEvent(new ClickEvent.Custom(
                                 ActionFlow.CLICK_MENU, java.util.Optional.of(payload)))
-                        .withHoverEvent(new HoverEvent.ShowText(hover)));
+                        .withHoverEvent(hover));
     }
 
-    /** 第二层：列出在线玩家（每项一个按钮）+ 返回。 */
-    private void sendPlayerMenu(ServerPlayer player) {
-        try {
-            List<ServerPlayer> targets = new ArrayList<>();
-            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-                if (!p.getUUID().equals(player.getUUID())) {
-                    targets.add(p);
-                }
+    /** 「传送到玩家」的悬停：带上现在有几个人可以传。 */
+    private Component teleportPlayerHover(ServerPlayer player) {
+        int n = menuTargets(player).size();
+        return Component.literal(n > 0 ? "其他在线玩家 " + n + " 人，点击选择传送目标"
+                : "当前没有其他在线玩家");
+    }
+
+    /** 「传送到死亡点」的悬停：死亡点的维度与坐标；没有记录就直说。 */
+    private Component deathHover(ServerPlayer player) {
+        var loc = player.getLastDeathLocation();
+        if (loc.isEmpty()) {
+            return Component.literal("暂无死亡点记录");
+        }
+        GlobalPos pos = loc.get();
+        if (server.getLevel(pos.dimension()) == null) {
+            return Component.literal("传送到上次死亡位置（所在世界已不可用）");
+        }
+        BlockPos bp = pos.pos();
+        return Component.literal("传送到上次死亡位置：" + pos.dimension().identifier() + " "
+                + bp.getX() + " " + bp.getY() + " " + bp.getZ());
+    }
+
+    /** 在线的其他玩家（按名字排序）。每次调用重查 —— 名单随玩家进出在变。 */
+    private List<ServerPlayer> menuTargets(ServerPlayer viewer) {
+        List<ServerPlayer> list = new ArrayList<>();
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            if (!p.getUUID().equals(viewer.getUUID())) {
+                list.add(p);
             }
-            targets.sort((a, b) -> a.getScoreboardName().compareTo(b.getScoreboardName()));
-            player.sendSystemMessage(styled(cfg.itemTeleportPlayer, TextColor.fromRgb(0x55FFFF), true));
-            player.sendSystemMessage(menuRule());
-            if (targets.isEmpty()) {
+        }
+        list.sort((a, b) -> a.getScoreboardName().compareTo(b.getScoreboardName()));
+        return list;
+    }
+
+    /** 每页人数；0 或负数 = 不分页。 */
+    private int pageSize() {
+        return cfg.playerPageSize > 0 ? cfg.playerPageSize : Integer.MAX_VALUE;
+    }
+
+    private static int pageCount(int total, int size) {
+        return total <= 0 ? 1 : (total - 1) / size + 1;
+    }
+
+    /**
+     * 第二层：列出在线玩家（分页，每项一个按钮）+ 翻页与返回。
+     *
+     * @param gift 从「赠送手上的物品」进来的：点谁就是要把手上的东西送给谁（先私聊确认）
+     */
+    private void sendPlayerMenu(ServerPlayer player, int page, boolean gift) {
+        try {
+            List<ServerPlayer> targets = menuTargets(player);
+            int total = targets.size();
+            int size = pageSize();
+            int pages = pageCount(total, size);
+            int current = Math.min(Math.max(1, page), pages);
+            player.sendSystemMessage(styled(gift ? cfg.itemGift : cfg.itemTeleportPlayer,
+                    0x55FFFF, true).append(menuRule()));
+            if (total == 0) {
                 player.sendSystemMessage(Component.literal("  当前没有其他在线玩家。")
                         .withStyle(ChatFormatting.GRAY));
+            } else {
+                MutableComponent info = Component.literal("  ");
+                if (size != Integer.MAX_VALUE) {
+                    info.append("第 " + current + "/" + pages + " 页 · ");
+                }
+                info.append("共 " + total + " 人在线");
+                if (gift) {
+                    ItemStack held = player.getInventory().getSelectedItem();
+                    // 手上没东西也让看名单（点了会提示），但先说清楚现在送不出什么
+                    info.append(held.isEmpty()
+                            ? " · 你手上没有东西" : " · 将送出 " + itemText(held));
+                }
+                player.sendSystemMessage(info.withStyle(ChatFormatting.GRAY));
+                int from = (current - 1) * size;
+                int to = (int) Math.min((long) total, (long) from + size);
+                for (ServerPlayer target : targets.subList(from, to)) {
+                    // 🔴 把目标名字捕获进闭包，不编码序号 —— 序号会因玩家进出而错位，
+                    //    名字才是身份。执行时按名字重新查。
+                    final String name = target.getScoreboardName();
+                    player.sendSystemMessage(Component.literal(" ")
+                            .append(menuButton(name, 0x55FF55, entityHover(target, name), () -> {
+                                if (gift) {
+                                    askGift(player, name, current);
+                                } else {
+                                    teleportToPlayerByName(player, name, current);
+                                }
+                            }))
+                            .append(karmaSuffix(target)));
+                }
             }
-            for (ServerPlayer target : targets) {
-                final String name = target.getScoreboardName();
-                player.sendSystemMessage(Component.literal(" ")
-                        .append(menuButton(name, 0x55FF55,
-                                Component.literal("传送到 " + name + " 身边"),
-                                () -> teleportToPlayerByName(player, name))));
+            MutableComponent nav = Component.literal(" ");
+            if (total > 0 && current > 1) {
+                nav.append(menuButton("上一页", 0x55FFFF, Component.literal("看上一页"),
+                        () -> sendPlayerMenu(player, current - 1, gift)))
+                        .append(Component.literal(" "));
             }
-            player.sendSystemMessage(Component.literal(" ")
-                    .append(menuButton("返回", 0xAAAAAA,
-                            Component.literal("回到主菜单"),
-                            () -> openMainMenu(player))));
+            if (total > 0 && current < pages) {
+                nav.append(menuButton("下一页", 0x55FFFF, Component.literal("看下一页"),
+                        () -> sendPlayerMenu(player, current + 1, gift)))
+                        .append(Component.literal(" "));
+            }
+            nav.append(menuButton("返回", 0xAAAAAA, Component.literal("回到主菜单"),
+                    () -> openMainMenu(player)));
+            player.sendSystemMessage(nav);
         } catch (Exception e) {
             NetherLinkNeoForge.LOGGER.warn("发送玩家列表失败（{}）: {}",
                     player.getScoreboardName(), e.getMessage());
         }
+    }
+
+    /** 玩家行的悬停：显示那个玩家实体本身（与物品栏里悬停玩家一致）。 */
+    private static HoverEvent.ShowEntity entityHover(ServerPlayer target, String name) {
+        return new HoverEvent.ShowEntity(new HoverEvent.EntityTooltipInfo(
+                target.getType(), target.getUUID(), Component.literal(name)));
+    }
+
+    /** 玩家行后面的好感：AstrBot 还没说过就什么都不显示；本人隐藏了就写明。 */
+    private Component karmaSuffix(ServerPlayer target) {
+        if (hiddenKarma.contains(target.getUUID())) {
+            return Component.literal("  已隐藏好感").withStyle(ChatFormatting.DARK_GRAY);
+        }
+        Integer karma = karmaOf.apply(target.getScoreboardName());
+        return karma == null ? Component.empty()
+                : styled("  好感 " + karma, karmaColor(karma), false);
+    }
+
+    /** 好感的颜色：不负是绿的，负了是红的。 */
+    private static int karmaColor(int karma) {
+        return karma >= 0 ? 0x55FF55 : 0xFF5555;
     }
 
     /** 冷却检查。返回 true = 这次点击可以执行。 */
@@ -161,6 +410,26 @@ public final class MenuFlow {
         return true;
     }
 
+    /** 一组物品在聊天里的写法：`⌜名字⌝ ×数量`。名字：改过名用它自己的，没改过用物品 ID 的短名。 */
+    private static String itemText(ItemStack stack) {
+        String name = stack.has(DataComponents.CUSTOM_NAME)
+                ? ItemTool.plain(stack.get(DataComponents.CUSTOM_NAME))
+                : "";
+        if (name.isEmpty()) {
+            String id = ItemTool.itemId(stack);
+            name = id.substring(id.indexOf(':') + 1);
+        }
+        return "⌜" + name + "⌝ ×" + stack.getCount();
+    }
+
+    /** 悬停用的那一件：`show_item.count` 上限 99，超了整条消息发不出去 ⇒ 夹到 99。 */
+    private static HoverEvent itemHover(ItemStack stack) {
+        return new HoverEvent.ShowItem(new ItemStackTemplate(
+                stack.getItem().builtInRegistryHolder(),
+                Math.max(1, Math.min(stack.getCount(), 99)),
+                stack.getComponentsPatch()));
+    }
+
     /** 展示手上的物品给全服（带悬停详情）。🔴 过冷却闸门（全服广播，连点=刷屏）。 */
     private void showHeldItem(ServerPlayer player) {
         if (!cooldownOk(player)) {
@@ -174,17 +443,10 @@ public final class MenuFlow {
                     .withStyle(ChatFormatting.GRAY));
             return;
         }
-        String name = held.has(net.minecraft.core.component.DataComponents.CUSTOM_NAME)
-                ? ItemTool.plain(held.getHoverName())
-                : ItemTool.itemId(held);
-        int n = Math.max(1, Math.min(held.getCount(), 99));
-        Component body = Component.literal("⌜" + name + "⌝ ×" + n)
+        Component body = Component.literal(itemText(held))
                 .withStyle(style -> style
                         .withColor(ChatFormatting.AQUA)
-                        .withHoverEvent(new HoverEvent.ShowItem(
-                                new net.minecraft.world.item.ItemStackTemplate(
-                                        held.getItem().builtInRegistryHolder(), n,
-                                        held.getComponentsPatch()))));
+                        .withHoverEvent(itemHover(held)));
         Component head = Component.literal("⌜" + player.getScoreboardName() + "⌟ ")
                 .withStyle(ChatFormatting.GOLD)
                 .append(Component.literal("展示了一件物品  ")
@@ -192,12 +454,118 @@ public final class MenuFlow {
         server.getPlayerList().broadcastSystemMessage(head.copy().append(body), false);
     }
 
-    /** 传送到某玩家（按名字重查；查不到 = 已下线）。 */
-    private void teleportToPlayerByName(ServerPlayer player, String targetName) {
+    /**
+     * 赠送第二层：在名单里点了某个人 → 私聊确认（东西还没动）。
+     *
+     * <p>把此刻手上那一组克隆下来：点「确认赠送」时手上的东西必须还是它（类型、组件、数量都一样），
+     * 变了就不送 —— 名单翻了几页的工夫，玩家可能已经换了手上的东西。
+     */
+    private void askGift(ServerPlayer player, String targetName, int page) {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null) {
             player.sendSystemMessage(Component.literal(targetName + " 已不在线。")
                     .withStyle(ChatFormatting.RED));
+            sendPlayerMenu(player, page, true);   // 名单变了，顺手重开一页
+            return;
+        }
+        ItemStack held = player.getInventory().getSelectedItem();
+        if (held.isEmpty()) {
+            player.sendSystemMessage(Component.literal("你手上没有东西。")
+                    .withStyle(ChatFormatting.GRAY));
+            return;
+        }
+        final ItemStack captured = held.copy();
+        player.sendSystemMessage(Component.literal("")
+                .append(Component.literal("把 ").withStyle(ChatFormatting.GRAY))
+                .append(Component.literal(itemText(captured)).withStyle(style -> style
+                        .withColor(ChatFormatting.AQUA).withHoverEvent(itemHover(captured))))
+                .append(Component.literal(" 送给 ").withStyle(ChatFormatting.GRAY))
+                .append(Component.literal(targetName).withStyle(ChatFormatting.GREEN))
+                .append(Component.literal("？").withStyle(ChatFormatting.GRAY)));
+        player.sendSystemMessage(Component.literal(" ")
+                .append(menuButton("确认赠送", 0xFFFF55, itemHover(captured),
+                        () -> giveHeldTo(player, targetName, captured)))
+                .append(Component.literal("    "))
+                .append(menuButton("取消", 0xAAAAAA, Component.literal("东西不会动"),
+                        () -> player.sendSystemMessage(Component.literal("已取消，东西没有动。")
+                                .withStyle(ChatFormatting.GRAY)))));
+    }
+
+    /**
+     * 赠送确认：把确认时看到的那一组从手上转到对方背包，全服播报。对方不用确认。
+     *
+     * <p>任何一步没成（对方下线、手上的东西变了、冷却中）都**什么都不动**并如实私聊。
+     */
+    private void giveHeldTo(ServerPlayer player, String targetName, ItemStack captured) {
+        ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
+        if (target == null) {
+            player.sendSystemMessage(Component.literal(targetName + " 已不在线。")
+                    .withStyle(ChatFormatting.RED));
+            return;
+        }
+        ItemStack held = player.getInventory().getSelectedItem();
+        // isSameItemSameComponents 只比类型与组件；数量另比：手上的不能比确认时看到的还少
+        if (held.isEmpty() || !ItemStack.isSameItemSameComponents(held, captured)
+                || held.getCount() < captured.getCount()) {
+            player.sendSystemMessage(Component.literal("你手上的东西变了，没有送出。")
+                    .withStyle(ChatFormatting.RED));
+            return;
+        }
+        if (!cooldownOk(player)) {
+            player.sendSystemMessage(Component.literal("赠送太频繁，请稍候。")
+                    .withStyle(ChatFormatting.RED));
+            return;
+        }
+        int n = captured.getCount();
+        held.shrink(n);
+        if (held.isEmpty()) {
+            player.getInventory().setItem(player.getInventory().getSelectedSlot(), ItemStack.EMPTY);
+        }
+        ItemStack gift = captured.copy();
+        gift.setCount(n);
+        if (!target.getInventory().add(gift)) {
+            // 对方背包满了就掉在他脚边 —— 与 /give 的行为一致，不算失败
+            var drop = target.createItemStackToDrop(gift.copy(), true, false);
+            if (drop != null) {
+                target.level().addFreshEntity(drop);
+            }
+        }
+        server.getPlayerList().broadcastSystemMessage(Component.literal("")
+                .append(Component.literal("⌜" + player.getScoreboardName() + "⌟ ")
+                        .withStyle(ChatFormatting.GOLD))
+                .append(Component.literal("把 ").withStyle(ChatFormatting.WHITE))
+                .append(Component.literal(itemText(gift)).withStyle(style -> style
+                        .withColor(ChatFormatting.AQUA).withHoverEvent(itemHover(gift))))
+                .append(Component.literal(" 送给了 ").withStyle(ChatFormatting.WHITE))
+                .append(Component.literal("⌜" + target.getScoreboardName() + "⌟")
+                        .withStyle(ChatFormatting.GOLD)), false);
+    }
+
+    /** 成功播报：「玩家 已传送到 目标」（名字 Aqua，中间那句话 Yellow）。 */
+    private void announceTeleport(ServerPlayer player, String targetName) {
+        server.getPlayerList().broadcastSystemMessage(Component.literal("")
+                .append(styled(player.getScoreboardName(), 0x55FFFF, false))
+                .append(styled(" 已传送到 ", 0xFFFF55, false))
+                .append(styled(targetName, 0x55FFFF, false)), false);
+    }
+
+    /** 传送失败：退冷却（没传成不罚玩家等），如实告知。 */
+    private void teleportFailed(ServerPlayer player) {
+        lastAction.remove(player.getUUID());
+        player.sendSystemMessage(Component.literal("传送没有成功（目标位置加载不出来，或被传送规则拦下）。")
+                .withStyle(ChatFormatting.RED));
+    }
+
+    /** 传送到某玩家（按名字重查；查不到 = 已下线，顺手重开当前页）。 */
+    private void teleportToPlayerByName(ServerPlayer player, String targetName, int page) {
+        ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
+        if (target == null) {
+            player.sendSystemMessage(Component.literal(targetName + " 已不在线。")
+                    .withStyle(ChatFormatting.RED));
+            sendPlayerMenu(player, page, false);   // 名单变了，顺手重开一页
+            return;
+        }
+        if (target.getUUID().equals(player.getUUID())) {
             return;
         }
         if (!cooldownOk(player)) {
@@ -208,14 +576,9 @@ public final class MenuFlow {
         var ok = player.teleportTo(target.level(), target.getX(), target.getY(),
                 target.getZ(), java.util.Set.of(), target.getYRot(), target.getXRot(), true);
         if (ok) {
-            server.getPlayerList().broadcastSystemMessage(Component.literal("")
-                    .append(styled("⌜" + player.getScoreboardName() + "⌟ ", TextColor.fromRgb(0x55FFFF), false))
-                    .append(styled(" 已传送到 ", TextColor.fromRgb(0xFFFF55), false))
-                    .append(styled(targetName, TextColor.fromRgb(0x55FFFF), false)), false);
+            announceTeleport(player, targetName);
         } else {
-            lastAction.remove(player.getUUID());   // 没传成不罚冷却
-            player.sendSystemMessage(Component.literal("传送没有成功。")
-                    .withStyle(ChatFormatting.RED));
+            teleportFailed(player);
         }
     }
 
@@ -243,13 +606,12 @@ public final class MenuFlow {
         var ok = player.teleportTo(level, bp.getX() + 0.5, bp.getY(), bp.getZ() + 0.5,
                 java.util.Set.of(), player.getYRot(), player.getXRot(), true);
         if (ok) {
+            // 死亡点那句话整体 Yellow，不带目标名
             server.getPlayerList().broadcastSystemMessage(Component.literal("")
-                    .append(styled("⌜" + player.getScoreboardName() + "⌟ ", TextColor.fromRgb(0x55FFFF), false))
-                    .append(styled(" 已传送到死亡点", TextColor.fromRgb(0xFFFF55), false)), false);
+                    .append(styled(player.getScoreboardName(), 0x55FFFF, false))
+                    .append(styled(" 已传送到死亡点", 0xFFFF55, false)), false);
         } else {
-            lastAction.remove(player.getUUID());
-            player.sendSystemMessage(Component.literal("传送没有成功。")
-                    .withStyle(ChatFormatting.RED));
+            teleportFailed(player);
         }
     }
 

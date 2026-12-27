@@ -1,9 +1,11 @@
 package dev.eyf.netherlink.neoforge;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 
+import com.google.gson.JsonObject;
 import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
@@ -286,6 +288,40 @@ public final class ItemTool {
         } catch (Exception e) {
             return ItemStack.EMPTY;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 附魔（modify 的增删由 ActionFlow#applyEnchants 做，这里只取 / 报）
+    // ------------------------------------------------------------------
+
+    /**
+     * 物品**现有的**附魔 → {@code {附魔id: 等级}}（id 带命名空间，保持物品上的顺序）。
+     *
+     * 试造 {@code merge:} 时随结果回报（{@code before}）：AstrBot 据此算「新加了哪几级」
+     * 的钱、给卡片做悬停 —— 它自己读不到（见 ActionFlow#componentsSnbt）。
+     */
+    public static LinkedHashMap<String, Integer> enchantments(ItemStack it) {
+        LinkedHashMap<String, Integer> out = new LinkedHashMap<>();
+        for (var e : it.getOrDefault(DataComponents.ENCHANTMENTS, ItemEnchantments.EMPTY).entrySet()) {
+            e.getKey().unwrapKey().map(k -> k.identifier().toString())
+                    .ifPresent(id -> out.put(id, e.getIntValue()));
+        }
+        return out;
+    }
+
+    /** {@link #enchantments} 的 JSON 形态，直接放进回执。 */
+    public static JsonObject enchantmentsJson(ItemStack it) {
+        JsonObject out = new JsonObject();
+        for (var e : enchantments(it).entrySet()) {
+            out.addProperty(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
+    /** {@code minecraft:sharpness} → {@code sharpness}（报错时用，AI 读着省事）。 */
+    public static String shortEnchant(String id) {
+        int i = id.indexOf(':');
+        return i < 0 ? id : id.substring(i + 1);
     }
 
     // ------------------------------------------------------------------

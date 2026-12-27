@@ -60,7 +60,7 @@ public class NetherLinkNeoForge {
     public static final Logger LOGGER = LoggerFactory.getLogger("NetherLink");
 
     /** 与 AstrBot 握手时上报的服务器标识<b>兜底值</b>；实际取配置 {@code server-name}。
-     *  （显示名不在本端控制，由 AstrBot 的 {@code server_display_names} 决定。） */
+     *  （显示名不在本端控制，由 AstrBot 插件配置 {@code ws_ports} 里冒号前那段决定。） */
     public static final String SERVER_NAME = "mc";
 
     /** 当前实例。事件回调里拿不到 this（NeoForge 反射构造），故留一个静态引用。 */
@@ -73,7 +73,7 @@ public class NetherLinkNeoForge {
     private AstrBotWsClient wsClient;
     private MinecraftServer server;
 
-    /** 游戏内机器人唤醒词，从配置读（与 AstrBot 侧 mc_wake_prefixes 一致）。 */
+    /** 游戏内机器人唤醒词，从配置读（以它开头的消息交给 AI）。 */
     private java.util.List<String> wakePrefixes = java.util.List.of();
 
     /** 握手时上报的服务器标识。 */
@@ -126,8 +126,10 @@ public class NetherLinkNeoForge {
         this.itemTool = new ItemTool(server);
         this.actionFlow = new ActionFlow(server, itemTool);
         this.inspectFlow = new InspectFlow(server);
-        this.menuFlow = new MenuFlow(server, actionFlow, itemTool);
+        this.menuFlow = new MenuFlow(server, actionFlow, itemTool, this::karmaOf,
+                FMLPaths.CONFIGDIR.get().resolve("netherlink-menu-data.json"));
         applyMenuConfig(cfg);
+        this.menuFlow.loadData();     // 谁隐藏了自己的好感
 
         wsClient = new AstrBotWsClient(LOGGER, mainThread,
                 cfg.host, cfg.port, cfg.token, this.serverName);
@@ -177,7 +179,10 @@ public class NetherLinkNeoForge {
     /** 进服 / 退服。 */
     @SubscribeEvent
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
-        report("join", nameOf(event.getEntity()));
+        String name = nameOf(event.getEntity());
+        report("join", name);
+        // 问一声好感：本地菜单要显示（AstrBot 答一条 karma_update）
+        queryKarma(java.util.List.of(name));
     }
 
     @SubscribeEvent
@@ -185,6 +190,7 @@ public class NetherLinkNeoForge {
         if (menuFlow != null && event.getEntity() instanceof ServerPlayer sp) {
             menuFlow.onQuit(sp);
         }
+        karmaByName.remove(nameOf(event.getEntity()).toLowerCase(java.util.Locale.ROOT));
         report("leave", nameOf(event.getEntity()));
     }
 
@@ -336,12 +342,22 @@ public class NetherLinkNeoForge {
                 case "action_offer" -> {
                     if (actionFlow != null) actionFlow.handleActionOffer(data);
                 }
+                // 即时执行（送礼收下）：不等玩家点，复核后直接执行；不私聊玩家，只回报结果
+                case "action_run" -> {
+                    if (actionFlow != null) actionFlow.handleActionRun(data);
+                }
+                // 好感同步：AstrBot 答复 karma_query、好感一变就推；本地菜单显示用
+                case "karma_update" -> handleKarmaUpdate(data);
                 case "inspect" -> {
                     if (inspectFlow != null) inspectFlow.handleInspect(data);
                 }
                 // 发卡前的快照：读槽位真实物品 + 试造物品（玩家还没看到卡）。
                 case "item_snapshot" -> {
                     if (actionFlow != null) actionFlow.handleItemSnapshot(data);
+                }
+                // 整包清单：AstrBot 那边认物品、挑槽位，本端只如实报每一格是什么（只读）
+                case "inventory" -> {
+                    if (actionFlow != null) actionFlow.handleInventory(data);
                 }
                 default -> {
                     // hello 应答 / 未知类型，忽略
@@ -544,6 +560,63 @@ public class NetherLinkNeoForge {
         mainThread.execute(r);
     }
 
+    // ------------------------------------------------------------------
+    // 好感（数只有 AstrBot 有；这里是它推来的一份副本，给本地菜单显示用）
+    // ------------------------------------------------------------------
+
+    /** 游戏名（小写）→ 好感。AstrBot 推来 / 答复过才有；玩家退服就忘。 */
+    private final java.util.Map<String, Integer> karmaByName =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 问 AstrBot：这些玩家现在好感是多少（它逐个回一条 `karma_update`）。 */
+    private void queryKarma(java.util.List<String> players) {
+        if (players.isEmpty()) {
+            return;
+        }
+        JsonObject o = new JsonObject();
+        o.addProperty("type", "karma_query");
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        for (String p : players) {
+            arr.add(p);
+        }
+        o.add("players", arr);
+        sendAsync(o);
+    }
+
+    /** 与 AstrBot 的握手发完了：把在线玩家的好感问一遍（重启 / 重连后本地是空的）。 */
+    public void onAstrBotReady() {
+        mainThread.execute(() -> {
+            if (server == null) {
+                return;
+            }
+            java.util.List<String> names = new java.util.ArrayList<>();
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                names.add(p.getScoreboardName());
+            }
+            queryKarma(names);
+        });
+    }
+
+    /** 某个玩家现在的好感；AstrBot 还没说过就是 null（菜单显示「还没同步」）。 */
+    Integer karmaOf(String playerName) {
+        if (playerName == null || playerName.isEmpty()) {
+            return null;
+        }
+        return karmaByName.get(playerName.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private void handleKarmaUpdate(JsonObject data) {
+        if (!data.has("player") || !data.has("karma")
+                || !data.get("karma").getAsJsonPrimitive().isNumber()) {
+            return;
+        }
+        String name = data.get("player").getAsString();
+        if (name.isEmpty()) {
+            return;
+        }
+        karmaByName.put(name.toLowerCase(java.util.Locale.ROOT), data.get("karma").getAsInt());
+    }
+
     /** 把配置里的菜单键套到 MenuFlow（键缺失用默认值）。 */
     private void applyMenuConfig(NetherLinkConfig cfg) {
         MenuFlow.MenuConfig m = menuFlow.config();
@@ -553,7 +626,10 @@ public class NetherLinkNeoForge {
         if (!cfg.menuItemTeleportPlayer.isEmpty()) m.itemTeleportPlayer = cfg.menuItemTeleportPlayer;
         if (!cfg.menuItemTeleportDeath.isEmpty()) m.itemTeleportDeath = cfg.menuItemTeleportDeath;
         if (!cfg.menuItemShowItem.isEmpty()) m.itemShowItem = cfg.menuItemShowItem;
+        m.giftEnable = cfg.menuGiftEnable;
+        if (!cfg.menuItemGift.isEmpty()) m.itemGift = cfg.menuItemGift;
         m.cooldownSec = cfg.menuCooldownSec;
+        m.playerPageSize = cfg.menuPlayerPageSize;
     }
 
     private void sendCommandResult(String id, boolean ok, String output) {

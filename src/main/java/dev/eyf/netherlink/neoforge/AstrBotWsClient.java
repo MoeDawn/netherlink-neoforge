@@ -3,58 +3,48 @@ package dev.eyf.netherlink.neoforge;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 
 /**
  * WebSocket 客户端：作为客户端主动连入 AstrBot 插件的 WS 服务端。
  *
- * <p>负责连接生命周期（握手鉴权、指数退避重连、心跳）。与 Paper 端（{@code AstrBotWsClient}）
- * 用的是**同一套 JDK API**（{@code java.net.http.WebSocket}），逻辑一一对应，
- * 差别只在调度器：Paper 用 Bukkit 调度器，这里用 JDK 的 {@link ScheduledExecutorService}
- * （NeoForge 是原版环境、没有 Bukkit 调度器，直接用 JDK 的更简单也更可靠）。
+ * <p>与 Paper / Fabric 端用的是**同一套 JDK API**（{@code java.net.http.WebSocket}），
+ * 逻辑一一对应；这里用 JDK 的 {@link ScheduledExecutorService}（NeoForge 是原版环境，
+ * 没有 Bukkit 调度器）。
  *
- * <p>⚠️ 这个类**原样搬自 Fabric 端**——它是纯 JDK，与模组加载器无关。
- * 那段「指数退避重连 + 15s 心跳 + {@code request(1)} 补额度」是踩坑踩出来的，
- * 换加载器不需要改一行。
+ * <p><b>2026-12-25 重连修复</b>：onError 也排重连、握手发送失败即关闭并重连、
+ * 单飞重连、心跳只起一次、退避按秒计算、只有当前连接的死讯才排重连
+ * （与 Paper / Fabric 端同一次修复）。
  */
 public final class AstrBotWsClient implements WebSocket.Listener {
 
     private final Logger logger;
     private final URI uri;
     private final String token;
-    /**
-     * 握手时上报的服务器标识。
-     *
-     * <p>⚠️ **必须从配置传入，不能用 {@code NetherLinkNeoForge.SERVER_NAME} 那个常量。**
-     * 这条是**实机测出来的**——第一版照搬 Fabric 时握手指的是常量，于是服务端日志
-     * 明明打了「服务器标识: neotest」，探针收到的却是 {@code server_name='mc'}。
-     * （Fabric 端有同一个 bug，已一并修掉。）
-     *
-     * <p>危害在多服：AstrBot 侧 {@code ws_ports} 只填**裸端口**时，正是靠这个上报名
-     * 区分服务器（`server_id = bound_id or reported`）——全部自称 `mc` 就会被当成
-     * 同一台的重连，两台服互相顶掉、永不停止地互踢。
-     */
+    /** 握手时上报的服务器标识（必须来自配置，不能用写死的常量）。 */
     private final String serverName;
     private final HttpClient http;
     /** 回调进游戏主线程用（操作世界/玩家必须在服务端线程上）。 */
     private final MainThreadExecutor mainThread;
-    /** 收消息与心跳的调度器。单线程足够：收发都是轻量操作。 */
-    private final ScheduledExecutorService scheduler =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "NetherLink-WS");
-                t.setDaemon(true);
-                return t;
-            });
+
+    private volatile ScheduledExecutorService scheduler = newScheduler();
 
     private volatile WebSocket socket;
     private volatile boolean shuttingDown = false;
-    private volatile int retryDelay = 3; // 秒，指数退避：3 -> 6 -> 12 -> 24 -> 48（上限 60）
+    private volatile int retryDelay = 3; // 秒，指数退避：3 -> 6 -> 10（上限 10）
+
+    private final AtomicBoolean connecting = new AtomicBoolean(false);
+    private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean heartbeatStarted = new AtomicBoolean(false);
 
     public AstrBotWsClient(Logger logger, MainThreadExecutor mainThread,
                            String host, int port, String token, String serverName) {
@@ -66,24 +56,50 @@ public final class AstrBotWsClient implements WebSocket.Listener {
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     }
 
+    private static ScheduledExecutorService newScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "NetherLink-WS");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
     public boolean isConnected() {
         WebSocket s = socket;
         return s != null && !s.isOutputClosed();
     }
 
-    /** 发送一行 JSON 到 AstrBot；未连接时返回 false。 */
+    /** 发送一行 JSON 到 AstrBot；未连接或发送失败时返回 false。 */
     public boolean send(String json) {
         WebSocket s = socket;
         if (s == null || s.isOutputClosed()) {
             return false;
         }
-        s.sendText(json, true);
-        return true;
+        try {
+            CompletableFuture<?> future = s.sendText(json, true);
+            if (future != null) {
+                future.whenComplete((v, err) -> {
+                    if (err != null) {
+                        failAndReconnect(s, err);
+                    }
+                });
+            }
+            return true;
+        } catch (Throwable t) {
+            failAndReconnect(s, t);
+            return false;
+        }
     }
 
     /** 建立连接并开始后台重连循环（异步）。 */
     public void connect() {
         shuttingDown = false;
+        connecting.set(false);
+        reconnectScheduled.set(false);
+        if (scheduler.isShutdown()) {
+            scheduler = newScheduler();
+            heartbeatStarted.set(false);
+        }
         attemptConnect();
     }
 
@@ -91,47 +107,111 @@ public final class AstrBotWsClient implements WebSocket.Listener {
         if (shuttingDown) {
             return;
         }
+        if (isConnected()) {
+            return; // 已有健康连接：迟到的重连定时器不该再开一条
+        }
+        if (!connecting.compareAndSet(false, true)) {
+            return; // 已有一个尝试在飞
+        }
+        reconnectScheduled.set(false);
         logger.info("正在连接 AstrBot: {}", uri);
         http.newWebSocketBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .buildAsync(uri, this)
                 .whenComplete((ws, err) -> {
                     if (err != null) {
+                        connecting.set(false);
                         logger.warn("连接 AstrBot 失败: {}", err.getMessage());
                         scheduleReconnect();
                         return;
                     }
                     if (shuttingDown) {
-                        // 卸载期间才完成的连接：绝不能存进字段——shutdown() 早就跑完了，
-                        // 那个 socket 会永远没人关（send/isConnected 也都读不到它）。
-                        ws.sendClose(WebSocket.NORMAL_CLOSURE, "shutdown");
+                        connecting.set(false);
+                        closeQuietly(ws);
                         return;
                     }
-                    // 必须存下来：send()/isConnected()/shutdown() 读的都是这个字段，
-                    // 漏赋值时它们全都静默失效（send 恒 false），MC→QQ 整条方向静默死掉。
                     socket = ws;
-                    retryDelay = 3; // 连上后重置退避
-                    // 握手：token 校验由 AstrBot 侧完成，失败会被对方关闭
-                    ws.sendText("{\"type\":\"hello\",\"token\":\"" + token
-                            + "\",\"server_name\":\"" + serverName + "\"}", true);
+                    retryDelay = 3;
+                    if (ws.isOutputClosed() || ws.isInputClosed()) {
+                        // 回调可能早于这里执行：连接在登记之前就被对端关了。
+                        // 不检查的话会把一个死 socket 留在字段里。
+                        failAndReconnect(ws, new IllegalStateException("连接在握手前已关闭"));
+                        return;
+                    }
+                    CompletableFuture<?> hello;
+                    try {
+                            // features：这版插件会的能力位。AstrBot 见不到 enchant_merge 就不发
+                            // 附魔增删（老版本把它当整包组件，改一次冲掉一套）。
+                        hello = ws.sendText("{\"type\":\"hello\",\"token\":\"" + token
++ "\",\"server_name\":\"" + serverName + "\",\"features\":[\"enchant_merge\"]}", true);
+                    } catch (Throwable t) {
+                        failAndReconnect(ws, t);
+                        return;
+                    }
+                    if (hello != null) {
+                        hello.whenComplete((v, e) -> {
+                            if (e != null) {
+                                failAndReconnect(ws, e);
+                                return;
+                            }
+                            // 握手发出去了：把在线玩家的好感问一遍（本地菜单显示用）。
+                            // hello 排在前面，AstrBot 那边先鉴权后处理，顺序有保证
+                            if (socket == ws) {
+                                NetherLinkNeoForge.INSTANCE.onAstrBotReady();
+                            }
+                        });
+                    }
                     logger.info("已连接 AstrBot，握手已发送");
                     startHeartbeat();
+                    connecting.set(false);
                 });
+    }
+
+    /**
+     * 连接或握手失败：清掉当前 socket 并安排重连。
+     *
+     * <p>只对**当前连接**生效。陈旧连接的迟到回调说明不了当前连接的健康状况：
+     * 据此重连会在新连接好好的时候再开一条，服务端踢掉旧的，旧的 onClose 又排
+     * 重连 —— 每个退避周期来一次、永不停。
+     */
+    private void failAndReconnect(WebSocket ws, Throwable cause) {
+        if (socket != ws) {
+            closeQuietly(ws);
+            return;
+        }
+        socket = null;
+        connecting.set(false);
+        logger.warn("与 AstrBot 的连接失败，准备重连: {}", cause.getMessage());
+        closeQuietly(ws);
+        scheduleReconnect();
     }
 
     private void scheduleReconnect() {
         if (shuttingDown) {
             return;
         }
+        if (!reconnectScheduled.compareAndSet(false, true)) {
+            return;
+        }
         int delay = retryDelay;
-        retryDelay = Math.min(retryDelay * 2, 60);
-        // 这里用**秒**，不像 Paper 端要乘 20/50 换算 tick 或毫秒——
-        // JDK 的调度器直接吃时间单位，不存在 tick 这个中间层。
-        scheduler.schedule(this::attemptConnect, delay, TimeUnit.SECONDS);
+        // 上限取 10 秒而不是常见的 60 秒：一次重连只是 TCP 握手，代价极小；
+        // 而 AstrBot 重启完之后 MC 端还要多等最多一分钟，是玩家能感知的损失。
+        retryDelay = (int) Math.min(retryDelay * 2L, 10L);
+        try {
+            scheduler.schedule(() -> {
+                reconnectScheduled.set(false);
+                attemptConnect();
+            }, delay, TimeUnit.SECONDS);
+        } catch (Throwable e) {
+            reconnectScheduled.set(false);
+            logger.warn("安排重连失败（调度器可能已关闭）: {}", e.getMessage());
+        }
     }
 
-    /** 每 15 秒发送心跳。 */
     private void startHeartbeat() {
+        if (!heartbeatStarted.compareAndSet(false, true)) {
+            return;
+        }
         scheduler.scheduleAtFixedRate(() -> {
             try {
                 if (!shuttingDown && isConnected()) {
@@ -145,15 +225,29 @@ public final class AstrBotWsClient implements WebSocket.Listener {
 
     public void shutdown() {
         shuttingDown = true;
+        connecting.set(false);
+        reconnectScheduled.set(false);
         WebSocket s = socket;
+        socket = null;
         if (s != null) {
             try {
                 s.sendClose(WebSocket.NORMAL_CLOSURE, "shutdown");
-            } catch (Exception e) {
-                logger.warn("关闭连接失败（忽略）: {}", e.getMessage());
+            } catch (Throwable ignored) {
+                // 关闭失败不影响卸载
             }
         }
         scheduler.shutdownNow();
+    }
+
+    private static void closeQuietly(WebSocket ws) {
+        if (ws == null) {
+            return;
+        }
+        try {
+            ws.abort();
+        } catch (Throwable ignored) {
+            // 已关闭
+        }
     }
 
     // ------------------------------------------------------------------
@@ -161,21 +255,42 @@ public final class AstrBotWsClient implements WebSocket.Listener {
     // ------------------------------------------------------------------
     @Override
     public void onOpen(WebSocket ws) {
-        // 建连后的第一次「拉取」。JDK 的默认实现就是 webSocket.request(1)，
-        // 显式写出来是为了让「接收是按需拉取」这个契约在代码里可见。
         ws.request(1);
     }
 
     @Override
     public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
         String msg = data.toString();
-        // 解析 + 后续操作都切回服务端主线程
-        mainThread.execute(() -> NetherLinkNeoForge.INSTANCE.onWsMessage(msg));
-        // 必须补回这一次 request(1)：WebSocket 的接收是「按需拉取」的——每次派发前
-        // 预扣一次额度，回调里不再 request 就永久停止派发。JDK 的默认实现正是
-        // `webSocket.request(1); return null;`，覆写 onText 却不 request，
-        // 等于读完第一条消息就把读侧关死：表现为握手成功、首条下行能收到，
-        // 之后永久静默且不报任何错（Paper 端踩过同一个坑）。
+        try {
+            mainThread.execute(() -> {
+                try {
+                    NetherLinkNeoForge.INSTANCE.onWsMessage(msg);
+                } catch (Throwable e) {
+                    logger.warn("处理 WS 消息失败: {}", e.getMessage());
+                }
+            });
+        } catch (Throwable e) {
+            logger.warn("投递 WS 消息到主线程失败: {}", e.getMessage());
+        } finally {
+            // 必须补回 request(1)：接收是「按需拉取」的。
+            ws.request(1);
+        }
+        return null;
+    }
+
+    @Override
+    public CompletionStage<?> onPing(WebSocket ws, ByteBuffer message) {
+        try {
+            ws.sendPong(message);
+        } catch (Throwable ignored) {
+            // 输出侧已关时会抛；onClose/onError 会接手
+        }
+        ws.request(1);
+        return null;
+    }
+
+    @Override
+    public CompletionStage<?> onPong(WebSocket ws, ByteBuffer message) {
         ws.request(1);
         return null;
     }
@@ -183,15 +298,25 @@ public final class AstrBotWsClient implements WebSocket.Listener {
     @Override
     public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
         logger.warn("与 AstrBot 的连接关闭: {} {}", statusCode, reason);
-        if (socket == ws) {
-            socket = null;
+        if (socket != ws) {
+            return null; // 陈旧连接的关闭，与当前连接无关
         }
+        socket = null;
         scheduleReconnect();
         return null;
     }
 
     @Override
     public void onError(WebSocket ws, Throwable error) {
+        // 🔴 onError 也必须排重连：AstrBot 重启导致 TCP RST 时，JDK 只回调这条、
+        //    不回调 onClose（JDK 25 实测）；不排重连就是永久断连。
         logger.warn("WS 错误: {}", error.getMessage());
+        if (socket != ws) {
+            closeQuietly(ws);
+            return; // 陈旧连接的错误，与当前连接无关
+        }
+        socket = null;
+        closeQuietly(ws);
+        scheduleReconnect();
     }
 }

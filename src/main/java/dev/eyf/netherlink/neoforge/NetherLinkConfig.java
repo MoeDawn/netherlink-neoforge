@@ -36,11 +36,14 @@ public final class NetherLinkConfig {
     // ---- 本地菜单（与 Paper 端 config.yml 的 menu-* 键逐字对齐）----
     public static final boolean DEFAULT_MENU_ENABLE = true;
     public static final String DEFAULT_MENU_TRIGGERS = "菜单,menu,メニュー";
-    public static final String DEFAULT_MENU_TITLE = "✆ 菜单 ✆";
+    public static final String DEFAULT_MENU_TITLE = "✦ 菜单 ✦";
     public static final String DEFAULT_MENU_ITEM_TP_PLAYER = "传送到玩家";
     public static final String DEFAULT_MENU_ITEM_TP_DEATH = "传送到死亡点";
     public static final String DEFAULT_MENU_ITEM_SHOW = "展示手上的物品";
+    public static final String DEFAULT_MENU_ITEM_GIFT = "赠送手上的物品";
+    public static final boolean DEFAULT_MENU_GIFT_ENABLE = true;
     public static final long DEFAULT_MENU_COOLDOWN = 3L;
+    public static final int DEFAULT_MENU_PLAYER_PAGE_SIZE = 8;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -55,13 +58,17 @@ public final class NetherLinkConfig {
     public final String menuItemTeleportPlayer;
     public final String menuItemTeleportDeath;
     public final String menuItemShowItem;
+    public final String menuItemGift;
+    public final boolean menuGiftEnable;
     public final long menuCooldownSec;
+    public final int menuPlayerPageSize;
 
     private NetherLinkConfig(String host, int port, String token, String serverName,
                              String wakePrefixesRaw, boolean menuEnable, String menuTriggersRaw,
                              String menuTitle, String menuItemTeleportPlayer,
                              String menuItemTeleportDeath, String menuItemShowItem,
-                             long menuCooldownSec) {
+                             String menuItemGift, boolean menuGiftEnable,
+                             long menuCooldownSec, int menuPlayerPageSize) {
         this.host = host;
         this.port = port;
         this.token = token;
@@ -73,7 +80,10 @@ public final class NetherLinkConfig {
         this.menuItemTeleportPlayer = menuItemTeleportPlayer;
         this.menuItemTeleportDeath = menuItemTeleportDeath;
         this.menuItemShowItem = menuItemShowItem;
+        this.menuItemGift = menuItemGift;
+        this.menuGiftEnable = menuGiftEnable;
         this.menuCooldownSec = menuCooldownSec;
+        this.menuPlayerPageSize = menuPlayerPageSize;
     }
 
     /**
@@ -113,7 +123,10 @@ public final class NetherLinkConfig {
                 str(json, "menu-item-teleport-player", DEFAULT_MENU_ITEM_TP_PLAYER),
                 str(json, "menu-item-teleport-death", DEFAULT_MENU_ITEM_TP_DEATH),
                 str(json, "menu-item-show-item", DEFAULT_MENU_ITEM_SHOW),
-                num(json, "menu-teleport-cooldown", (int) DEFAULT_MENU_COOLDOWN)
+                str(json, "menu-item-gift", DEFAULT_MENU_ITEM_GIFT),
+                bool(json, "menu-gift-enable", DEFAULT_MENU_GIFT_ENABLE),
+                num(json, "menu-teleport-cooldown", (int) DEFAULT_MENU_COOLDOWN),
+                num(json, "menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE)
         );
     }
 
@@ -131,21 +144,26 @@ public final class NetherLinkConfig {
             o.addProperty("token", DEFAULT_TOKEN);
             o.addProperty("_comment_server_name", "本服务器的标识（握手时上报）。"
                     + "显示名不在这里控制——QQ 群前缀、模板 {server}、AI 上下文里的"
-                    + "服务器名统一由 AstrBot 的 server_display_names 决定");
+                    + "服务器名统一由 AstrBot 插件的 ws_ports（冒号前那段）决定");
             o.addProperty("server-name", DEFAULT_SERVER_NAME);
             o.addProperty("_comment_wake_prefixes", "游戏内机器人唤醒词（逗号分隔），"
-                    + "与 AstrBot 侧 mc_wake_prefixes 保持一致");
+                    + "以它开头的消息交给 AI 处理");
             o.addProperty("wake-prefixes", DEFAULT_WAKE_PREFIXES);
             o.addProperty("_comment_menu", "本地菜单（全在 MC 端完成，不经 AstrBot、不消耗好感）。"
-                    + "menu-triggers 是触发词（整条消息相等才触发）。"
-                    + "menu-teleport-cooldown 是传送与展示共用的冷却秒数（0 = 无冷却）。");
+                    + "menu-triggers 是触发词（整条消息相等才触发，英文不分大小写）。"
+                    + "menu-gift-enable 是「赠送手上的物品」的开关；"
+                    + "menu-teleport-cooldown 是传送、展示与赠送共用的冷却秒数（0 = 无冷却）。");
             o.addProperty("menu-enable", DEFAULT_MENU_ENABLE);
             o.addProperty("menu-triggers", DEFAULT_MENU_TRIGGERS);
             o.addProperty("menu-title", DEFAULT_MENU_TITLE);
             o.addProperty("menu-item-teleport-player", DEFAULT_MENU_ITEM_TP_PLAYER);
             o.addProperty("menu-item-teleport-death", DEFAULT_MENU_ITEM_TP_DEATH);
             o.addProperty("menu-item-show-item", DEFAULT_MENU_ITEM_SHOW);
+            o.addProperty("menu-item-gift", DEFAULT_MENU_ITEM_GIFT);
+            o.addProperty("menu-gift-enable", DEFAULT_MENU_GIFT_ENABLE);
             o.addProperty("menu-teleport-cooldown", DEFAULT_MENU_COOLDOWN);
+            o.addProperty("_comment_menu_page_size", "玩家列表每页几人（0 或负数 = 不分页）");
+            o.addProperty("menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE);
             Files.writeString(file, GSON.toJson(o) + "\n", StandardCharsets.UTF_8);
             NetherLinkNeoForge.LOGGER.info("已生成默认配置: {}", file);
         } catch (IOException e) {

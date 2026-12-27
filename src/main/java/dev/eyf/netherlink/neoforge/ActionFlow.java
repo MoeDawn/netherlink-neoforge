@@ -44,6 +44,8 @@ import net.minecraft.world.item.ItemStackTemplate;
  *   <li>所有 check 先干跑，任一不过整体中止（一个都不动）</li>
  *   <li>按类型扣之前查歧义（同种物品散落多格 → 列出格位拒绝）</li>
  *   <li>modify 是**合并**（{@link ItemTool#buildMergedItem}），没点名的组件保留</li>
+ *   <li>附魔的增删（步骤上的 {@code enchant_add} / {@code enchant_remove}）在真物品上合并，
+ *       同名覆盖（{@link #applyEnchants}）</li>
  * </ol>
  */
 public final class ActionFlow {
@@ -89,8 +91,21 @@ public final class ActionFlow {
      */
     private final Map<Integer, Long> usedActions = new ConcurrentHashMap<>();
 
-    /** menu 点击的 payload → 动作（本地菜单用，见 MenuFlow）。 */
-    private final Map<String, Runnable> menuActions = new ConcurrentHashMap<>();
+    /**
+     * 菜单点击的 payload → 动作（本地菜单用，见 MenuFlow）。
+     * 登记时记下时间，过期没人点的由 {@link #sweepMenuActions} 清掉。
+     */
+    private record MenuAction(Runnable action, long createdAt) {
+    }
+
+    /** 菜单按钮点了还能生效多久（毫秒）。与 Paper 端点击回调的 lifetime（1 小时）一致。 */
+    private static final long MENU_ACTION_LIFETIME_MS = 60L * 60L * 1000L;
+    /** 两次清理之间至少隔多久（毫秒）。登记在主线程、每渲染一个按钮一次，不能每次都全表扫。 */
+    private static final long MENU_SWEEP_INTERVAL_MS = 60L * 1000L;
+
+    private final Map<String, MenuAction> menuActions = new ConcurrentHashMap<>();
+    /** 下一次可以扫过期动作的时刻（epoch millis）。 */
+    private volatile long nextMenuSweep;
 
     private final MinecraftServer server;
     private final ItemTool items;
@@ -132,20 +147,38 @@ public final class ActionFlow {
         }
         if (CLICK_MENU.equals(id)) {
             String key = tag != null && tag.contains("k") ? tag.getStringOr("k", "") : "";
-            Runnable act = menuActions.remove(key);
-            if (act != null) {
-                act.run();
+            MenuAction act = menuActions.remove(key);
+            // 过了寿命的按钮点了也不算（只是还没被清理扫到）；Paper 端的回调到点同样失效
+            if (act != null && System.currentTimeMillis() - act.createdAt() <= MENU_ACTION_LIFETIME_MS) {
+                act.action().run();
             }
             return true;
         }
         return false;
     }
 
-    /** 菜单注册一次性点击动作（MenuFlow 用）。 */
+    /** 菜单注册一次性点击动作（MenuFlow 用）。顺手清掉过期没人点的。 */
     String registerMenuAction(Runnable action) {
+        sweepMenuActions();
         String key = UUID.randomUUID().toString();
-        menuActions.put(key, action);
+        menuActions.put(key, new MenuAction(action, System.currentTimeMillis()));
         return key;
+    }
+
+    /**
+     * 清掉过期没人点的菜单动作（每分钟最多扫一次）。
+     *
+     * <p>🔴 按钮每渲染一次就登记一条、点了才移除：只靠点击移除的话，没人点的永远留着，
+     * 还抓着已经下线的玩家对象。
+     */
+    private void sweepMenuActions() {
+        long now = System.currentTimeMillis();
+        if (now < nextMenuSweep) {
+            return;
+        }
+        nextMenuSweep = now + MENU_SWEEP_INTERVAL_MS;
+        long oldest = now - MENU_ACTION_LIFETIME_MS;
+        menuActions.entrySet().removeIf(e -> e.getValue().createdAt() < oldest);
     }
 
     // ------------------------------------------------------------------
@@ -190,28 +223,131 @@ public final class ActionFlow {
                 reportActionResult(token, playerName, false, "玩家不在线");
                 return;
             }
-            // 发卡前的槽位快照（**必须在主线程读**）。
-            // 只存 steps 里点名的槽位：take（check / clear）与 keep（modify）。
-            Map<String, ItemStack> snapshot = new LinkedHashMap<>();
-            for (JsonElement se : steps) {
-                JsonObject st = se.getAsJsonObject();
-                if (!st.has("slot")) {
-                    continue;
-                }
-                String slot = st.get("slot").getAsString();
-                if (snapshot.containsKey(slot)) {
-                    continue;
-                }
-                ItemStack it = ItemTool.readSlot(p, slot);
-                // 🔴 copy：readSlot 给的是背包里那个实例的引用。
-                // 🔴 空槽也存一条 null —— 否则点击复核遍历不到它，玩家在
-                //    发卡后往空格里放东西就不会被判「已变动」。
-                snapshot.put(slot, it.isEmpty() ? null : it.copy());
-            }
+            // 发卡前的槽位快照（**必须在主线程读**），与即时执行共用 snapshotSlots
             pendingActions.put(token,
-                    new Pending(steps.toString(), snapshot, deadline));
+                    new Pending(steps.toString(), snapshotSlots(p, steps), deadline));
             sendConfirmCard(p, token, card);
         });
+    }
+
+    /** steps 里点名的槽位 → 此刻那一格的物品（克隆；空格存 null）。发卡与即时执行共用。 */
+    private static Map<String, ItemStack> snapshotSlots(ServerPlayer p, JsonArray steps) {
+        // 只存 steps 里点名的槽位：take（check / clear）与 keep（modify）。
+        Map<String, ItemStack> snapshot = new LinkedHashMap<>();
+        for (JsonElement se : steps) {
+            JsonObject st = se.getAsJsonObject();
+            if (!st.has("slot")) {
+                continue;
+            }
+            String slot = st.get("slot").getAsString();
+            if (snapshot.containsKey(slot)) {
+                continue;
+            }
+            ItemStack it = ItemTool.readSlot(p, slot);
+            // 🔴 copy：readSlot 给的是背包里那个实例的引用。
+            // 🔴 空槽也存一条 null —— 否则复核遍历不到它，玩家在
+            //    发卡后往空格里放东西就不会被判「已变动」。
+            snapshot.put(slot, it.isEmpty() ? null : it.copy());
+        }
+        return snapshot;
+    }
+
+    /**
+     * 即时执行（AstrBot 的 `action_run{token, player, steps, ttl_seconds}`）：送礼收下时用。
+     *
+     * <p>与玩家点确认走**同一条**执行路径（{@link #executePending}）：复核、预校验、歧义检查
+     * 一个不少，只是不发卡、不私聊玩家。任何一步没过都如实回报，AstrBot 那边不动好感、不播报。
+     */
+    void handleActionRun(JsonObject data) {
+        final int token = data.has("token") ? data.get("token").getAsInt() : 0;
+        final String playerName = data.has("player") ? data.get("player").getAsString() : "";
+        final JsonArray steps = data.has("steps") ? data.getAsJsonArray("steps") : new JsonArray();
+        if (token == 0 || playerName.isEmpty()) {
+            NetherLinkNeoForge.LOGGER.warn("action_run 缺 token 或 player，忽略");
+            return;
+        }
+        long ttl = 8L;
+        try {
+            if (data.has("ttl_seconds")) {
+                // AstrBot 的 TTL 是 float（JSON 里是 `8.0`）—— 按 double 读
+                double sec = data.get("ttl_seconds").getAsDouble();
+                if (Double.isFinite(sec)) {
+                    ttl = Math.max(1L, Math.min((long) Math.ceil(sec), 60L));
+                }
+            }
+        } catch (Exception e) {
+            ttl = 8L;
+        }
+        // 没有「MC 先过期」的余地：玩家点不了任何东西，不留那个窗口
+        final long deadline = System.currentTimeMillis() + ttl * 1_000L;
+        NetherLinkNeoForge.INSTANCE.runOnMainThread(() -> {
+            ServerPlayer p = server.getPlayerList().getPlayerByName(playerName);
+            if (p == null) {
+                reportActionResult(token, playerName, false, "玩家不在线");
+                return;
+            }
+            try {
+                // 快照现在读：从 AstrBot 挑槽位到执行之间，玩家可能动过背包
+                executePending(p, new Pending(steps.toString(), snapshotSlots(p, steps), deadline),
+                        token, true);
+            } catch (Throwable t) {
+                NetherLinkNeoForge.LOGGER.warn("处理 action_run 失败（{{}}）: {{}}", playerName, t.toString());
+                reportActionResult(token, playerName, false, "执行异常："
+                        + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+            }
+        });
+    }
+
+    /**
+     * 整包清单（AstrBot 的 `inventory{id, player}` → `inventory_result`）：所有非空槽位，
+     * 每格报「是什么、几个、叫什么、是不是普通的」。挑槽位在 AstrBot 那边做，
+     * 本端只如实报。**只读**。
+     *
+     * <p>`name` 只报改过的名字（custom_name）：没改名的留空，AstrBot 那边按 ID 兜底、
+     * 显示时用 MC 自己的本地化名。`plain` = 组件补丁是空的（没改名、附魔、属性、说明…）。
+     * `components` 在原版这边始终是空串（见 {@link #componentsSnbt}）。
+     */
+    void handleInventory(JsonObject data) {
+        final String id = data.has("id") ? data.get("id").getAsString() : "";
+        final String playerName = data.has("player") ? data.get("player").getAsString() : "";
+        NetherLinkNeoForge.INSTANCE.runOnMainThread(() -> {
+            JsonObject out = new JsonObject();
+            out.addProperty("type", "inventory_result");
+            out.addProperty("id", id);
+            JsonArray list = new JsonArray();
+            out.add("items", list);
+            try {
+                ServerPlayer p = server.getPlayerList().getPlayerByName(playerName);
+                out.addProperty("online", p != null);
+                if (p != null) {
+                    for (String slot : ItemTool.listingSlots(p)) {
+                        ItemStack it = ItemTool.readSlot(p, slot);
+                        if (it.isEmpty()) {
+                            continue;
+                        }
+                        JsonObject e = new JsonObject();
+                        e.addProperty("slot", slot);
+                        e.addProperty("id", ItemTool.itemId(it));
+                        e.addProperty("count", it.getCount());
+                        e.addProperty("name", customName(it));
+                        e.addProperty("plain", it.getComponentsPatch().isEmpty());
+                        e.addProperty("components", componentsSnbt(it));
+                        list.add(e);
+                    }
+                }
+            } catch (Throwable t) {
+                NetherLinkNeoForge.LOGGER.warn("处理 inventory 失败（{{}}）: {{}}", playerName, t.toString());
+                out.addProperty("error", "读背包失败："
+                        + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+            }
+            report(out);
+        });
+    }
+
+    /** 物品改过的名字（custom_name）；没改过返回空串。 */
+    private static String customName(ItemStack it) {
+        return it.has(net.minecraft.core.component.DataComponents.CUSTOM_NAME)
+                ? ItemTool.plain(it.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME)) : "";
     }
 
     /**
@@ -308,10 +444,17 @@ public final class ActionFlow {
             if (key.startsWith("merge:")) {
                 String slot = key.substring(6);
                 ItemStack cur = ItemTool.readSlot(p, slot);
-                err = cur.isEmpty()
-                        ? "那一格是空的：" + slot
-                        : (items.buildMergedItem(cur, comps).isEmpty()
-                           ? "组件写法有问题，服务器造不出来" : null);
+                if (cur.isEmpty()) {
+                    err = "那一格是空的：" + slot;
+                } else {
+                    // 原有的附魔随结果回报：AstrBot 据此算「新加了哪几级」、给卡片做悬停
+                    //（它自己读不到原版端物品上的附魔）
+                    e.add("before", ItemTool.enchantmentsJson(cur));
+                    ItemStack merged = items.buildMergedItem(cur, comps);
+                    String[] why = new String[1];
+                    err = merged.isEmpty() ? "组件写法有问题，服务器造不出来"
+                            : (applyEnchants(merged, b, why).isEmpty() ? why[0] : null);
+                }
             } else {
                 err = items.buildItem(b.get("id").getAsString(), 1, comps).isEmpty()
                       ? "物品写法有问题，服务器造不出来" : null;
@@ -572,18 +715,37 @@ public final class ActionFlow {
             player.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED));
             return;
         }
+        executePending(player, pending, token, false);
+    }
+
+    /**
+     * 执行一条待办的 steps：过期检查 → 复核快照 → 预校验 → 歧义检查 → 动手 → 回报。
+     *
+     * <p>玩家点确认（{@link #runSteps}）与 AstrBot 的即时执行（{@link #handleActionRun}）
+     * 都走这里 —— **同一套复核**。{@code silent} = 不私聊玩家：即时执行的玩家没看到过卡片，
+     * 突然冒出一句「物品已变动」只会莫名其妙；原因回报给 AstrBot，由 AI 决定怎么跟他说。
+     */
+    private void executePending(ServerPlayer player, Pending pending, int token,
+                               boolean silent) {
+        java.util.function.Consumer<String> tell = msg -> {
+            if (!silent) {
+                player.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED));
+            }
+        };
         String rawSteps = pending.steps;
         // 🔴 **过期检查**：卡片点击回调的 lifetime 是 1 小时，而 AstrBot 的
         //    action_confirm_ttl 默认只有 120 秒。AstrBot 认不出 token 时不会
         //    结算好感 —— 这里若还照做，就是「物品照给、好感不扣」。
         if (System.currentTimeMillis() > pending.deadline) {
             String msg = "确认已过期，请重新发起。本次没有扣任何东西。";
-            player.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED));
+            tell.accept(msg);
             reportActionResult(token, player.getScoreboardName(), false, msg);
             return;
         }
-        // 记下 token 已进入执行：连点第二次时给「已经处理过了」，不再重复执行
-        usedActions.put(token, System.currentTimeMillis());
+        if (!silent) {
+            // 记下 token 已进入执行：连点第二次时给「已经处理过了」，不再重复执行
+            usedActions.put(token, System.currentTimeMillis());
+        }
         try {
             // ⓪ **复核发卡时的快照**：玩家可能在「看到卡」与「点确认」之间
             //    把那一格的物品换掉/拿走。换货后仍按卡片执行 = 扣错东西，
@@ -595,7 +757,7 @@ public final class ActionFlow {
                         e.getValue(), now, needForSlot(rawSteps, slot));
                 if (problem != null) {
                     String msg = "槽位 " + slot + "：" + problem;
-                    player.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED));
+                    tell.accept(msg);
                     reportActionResult(token, player.getScoreboardName(), false, msg);
                     return;
                 }
@@ -615,6 +777,18 @@ public final class ActionFlow {
                             problem = have == 0
                                     ? "那一格是空的：" + slot
                                     : "槽位 " + slot + " 上只有 " + have + " 个，不够 " + need;
+                        } else if (st.has("id")) {
+                            // check 带 id = AstrBot 挑槽位时看到的就是这个东西。没有确认卡，
+                            // 玩家没机会看一眼再换：那一格现在换了别的东西就一个都不拿
+                            String want = st.get("id").getAsString();
+                            if (!want.contains(":")) {
+                                want = "minecraft:" + want;
+                            }
+                            ItemStack cur = ItemTool.readSlot(player, slot);
+                            if (cur.isEmpty() || !want.equalsIgnoreCase(ItemTool.itemId(cur))) {
+                                problem = "槽位 " + slot + " 上现在不是「" + stepLabel(st, want)
+                                        + "」，东西被动过了，一个都没拿";
+                            }
                         }
                     } else {
                         String id = st.get("item").getAsString();
@@ -635,7 +809,7 @@ public final class ActionFlow {
                     problem = validateModify(player, st);
                 }
                 if (problem != null) {
-                    player.sendSystemMessage(Component.literal(problem).withStyle(ChatFormatting.RED));
+                    tell.accept(problem);
                     reportActionResult(token, player.getScoreboardName(), false, problem);
                     return;
                 }
@@ -652,7 +826,7 @@ public final class ActionFlow {
                     String problem = "⌜" + id + "⌝ 在你背包里有 " + where.size()
                             + " 件，分散在 " + String.join("、", where)
                             + " —— 要交哪一件？请说清（或用槽位写法）。本次没有扣任何东西。";
-                    player.sendSystemMessage(Component.literal(problem).withStyle(ChatFormatting.RED));
+                    tell.accept(problem);
                     reportActionResult(token, player.getScoreboardName(), false, problem);
                     return;
                 }
@@ -665,7 +839,7 @@ public final class ActionFlow {
                 }
                 String err = applyStep(player, st);
                 if (err != null) {
-                    player.sendSystemMessage(Component.literal(err).withStyle(ChatFormatting.RED));
+                    tell.accept(err);
                     reportActionResult(token, player.getScoreboardName(), false, err);
                     return;
                 }
@@ -724,6 +898,12 @@ public final class ActionFlow {
         return null;
     }
 
+    /** 步骤的显示名（step 里的 name，缺了就用物品 id）。 */
+    private static String stepLabel(JsonObject st, String id) {
+        return st.has("name") && !st.get("name").getAsString().isEmpty()
+                ? st.get("name").getAsString() : id;
+    }
+
     private static String stepComponents(JsonObject st) {
         return st.has("components") && !st.get("components").isJsonNull()
                 ? st.get("components").getAsString() : "";
@@ -736,10 +916,12 @@ public final class ActionFlow {
             return "那个槽位是空的：" + slot;
         }
         String spec = st.get("raw").getAsString();
-        if (items.buildMergedItem(cur, spec).isEmpty()) {
+        ItemStack built = items.buildMergedItem(cur, spec);
+        if (built.isEmpty()) {
             return "组件写法有问题，服务器造不出来：" + spec;
         }
-        return null;
+        String[] why = new String[1];
+        return applyEnchants(built, st, why).isEmpty() ? why[0] : null;
     }
 
     private String applyStep(ServerPlayer player, JsonObject st) {
@@ -803,8 +985,69 @@ public final class ActionFlow {
         if (built.isEmpty()) {
             return "组件写法有问题，服务器造不出来：" + spec;
         }
-        ItemTool.writeSlot(player, slot, built);
+        // 附魔的增删套在**真物品**上（见 applyEnchants 的说明）
+        String[] why = new String[1];
+        ItemStack fixed = applyEnchants(built, st, why);
+        if (fixed.isEmpty()) {
+            return why[0];
+        }
+        ItemTool.writeSlot(player, slot, fixed);
         return null;
+    }
+
+    /**
+     * 附魔的增删（步骤 / 试造带 {@code enchant_add} / {@code enchant_remove} 时；都不带原样返回）：
+     * 以 {@code built} **现有的**附魔为底，列进 remove 的删掉、add 里的**同名覆盖**，
+     * 其余一个不动。
+     *
+     * 🔴 必须在 MC 端、在**真物品**上做：AstrBot 那边读不到物品原有的附魔
+     *    （见 {@link #componentsSnbt}），让它拼「整套附魔」等于把原有附魔冲掉 ——
+     *    Paper 端在 2026-10-11 踩过「改个名把附魔改没了」。
+     *
+     * @param why  失败时 why[0] = 给 AI 看的原因
+     * @return 改好的新物品；失败返回 {@link ItemStack#EMPTY}
+     */
+    private ItemStack applyEnchants(ItemStack built, JsonObject spec, String[] why) {
+        JsonElement addE = spec.get("enchant_add");
+        JsonElement removeE = spec.get("enchant_remove");
+        JsonObject add = addE != null && addE.isJsonObject() ? addE.getAsJsonObject() : null;
+        JsonArray remove = removeE != null && removeE.isJsonArray() ? removeE.getAsJsonArray() : null;
+        if (add == null && remove == null) {
+            return built;
+        }
+        Map<String, Integer> levels = ItemTool.enchantments(built);
+        if (remove != null) {
+            for (JsonElement re : remove) {
+                String id = re.getAsString();
+                // 物品上没有的附魔不删：收了「删附魔」的钱却什么都没发生，AI 还以为删掉了
+                if (levels.remove(id) == null) {
+                    why[0] = "这件物品上没有附魔 " + ItemTool.shortEnchant(id);
+                    return ItemStack.EMPTY;
+                }
+            }
+        }
+        java.util.List<String> added = new java.util.ArrayList<>();
+        if (add != null) {
+            for (Map.Entry<String, JsonElement> ae : add.entrySet()) {
+                levels.put(ae.getKey(), ae.getValue().getAsInt());
+                added.add(ItemTool.shortEnchant(ae.getKey()));
+            }
+        }
+        StringBuilder sb = new StringBuilder("enchantments={");
+        boolean first = true;
+        for (Map.Entry<String, Integer> e : levels.entrySet()) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append('"').append(e.getKey()).append("\":").append(e.getValue());
+        }
+        ItemStack out = items.buildMergedItem(built, sb.append('}').toString());
+        if (out.isEmpty()) {
+            // 原有的都是服务器自己认得的名字：造不出来只可能是 add 里有不认识的附魔
+            why[0] = "没有这种附魔：" + String.join("、", added);
+        }
+        return out;
     }
 
     /** 发物品；超一组按组补；背包满了掉地上（与 /give 行为一致，不算失败）。 */
