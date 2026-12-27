@@ -127,6 +127,7 @@ public class NetherLinkNeoForge {
         this.actionFlow = new ActionFlow(server, itemTool);
         this.inspectFlow = new InspectFlow(server);
         this.menuFlow = new MenuFlow(server, actionFlow, itemTool, this::karmaOf,
+                () -> wsClient != null && wsClient.isConnected(),
                 FMLPaths.CONFIGDIR.get().resolve("netherlink-menu-data.json"));
         applyMenuConfig(cfg);
         this.menuFlow.loadData();     // 谁隐藏了自己的好感
@@ -597,7 +598,7 @@ public class NetherLinkNeoForge {
         });
     }
 
-    /** 某个玩家现在的好感；AstrBot 还没说过就是 null（菜单显示「还没同步」）。 */
+    /** 某个玩家现在的好感；AstrBot 还没说过就是 null（连着时菜单显示「还没同步」，没连上显示「未连接服务器无法查询」）。 */
     Integer karmaOf(String playerName) {
         if (playerName == null || playerName.isEmpty()) {
             return null;

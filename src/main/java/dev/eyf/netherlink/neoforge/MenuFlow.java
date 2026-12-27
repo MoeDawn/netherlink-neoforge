@@ -12,6 +12,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import com.google.gson.Gson;
@@ -89,15 +90,18 @@ public final class MenuFlow {
     private final ItemTool items;
     /** 游戏名 → 好感；AstrBot 还没推来就是 null。 */
     private final Function<String, Integer> karmaOf;
+    /** 现在是否连着 AstrBot（好感查不到时决定说哪句话）。 */
+    private final BooleanSupplier connectedToAstrBot;
     /** 隐藏名单的存盘文件（{@code netherlink-menu-data.json}）。 */
     private final Path dataFile;
 
     MenuFlow(MinecraftServer server, ActionFlow actions, ItemTool items,
-             Function<String, Integer> karmaOf, Path dataFile) {
+             Function<String, Integer> karmaOf, BooleanSupplier connectedToAstrBot, Path dataFile) {
         this.server = server;
         this.actions = actions;
         this.items = items;
         this.karmaOf = karmaOf;
+        this.connectedToAstrBot = connectedToAstrBot;
         this.dataFile = dataFile;
     }
 
@@ -179,7 +183,7 @@ public final class MenuFlow {
     /** 触发菜单：私聊主菜单（主线程）。 */
     void openMainMenu(ServerPlayer player) {
         try {
-            player.sendSystemMessage(styled(cfg.title, 0xFFAA00, true).append(menuRule()));
+            player.sendSystemMessage(menuHeader(cfg.title, 0xFFAA00));
             player.sendSystemMessage(Component.literal(" ")
                     .append(menuButton(cfg.itemTeleportPlayer, 0x55FFFF, teleportPlayerHover(player),
                             () -> sendPlayerMenu(player, 1, false)))
@@ -204,14 +208,15 @@ public final class MenuFlow {
         }
     }
 
-    /** 主菜单最后一行：自己的好感（AstrBot 还没推来就直说）+ 隐藏 / 公开开关。 */
+    /** 主菜单最后一行：自己的好感（没连上 AstrBot 就说查不了，连着但还没推来就直说）+ 隐藏 / 公开开关。 */
     private void sendKarmaLine(ServerPlayer player) {
         Integer karma = karmaOf.apply(player.getScoreboardName());
         boolean hidden = hiddenKarma.contains(player.getUUID());
         player.sendSystemMessage(Component.literal("")
                 .append(styled("  你的好感：", 0xAAAAAA, false))
                 .append(karma == null
-                        ? styled("还没同步，连上 AstrBot 后会更新", 0x555555, false)
+                        ? styled(connectedToAstrBot.getAsBoolean()
+                                ? "还没同步，连上 AstrBot 后会更新" : "未连接服务器无法查询", 0x555555, false)
                         : styled(String.valueOf(karma), karmaColor(karma), false))
                 .append(Component.literal("   "))
                 .append(menuButton(hidden ? "公开我的好感" : "隐藏我的好感", 0xAAAAAA,
@@ -236,10 +241,17 @@ public final class MenuFlow {
         openMainMenu(player);
     }
 
-    /** 分隔线（16 个 ✦，与前一个标题同行）。 */
-    private static Component menuRule() {
-        return Component.literal(" ✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦")
-                .withStyle(ChatFormatting.DARK_GRAY);
+    /**
+     * 表头一行：标题在正中，两边各一串 ✦（用户要求，2026-12-27：标题不许顶在最左边）。
+     * 两边星星一样多，标题长短只决定整行多长，不决定它偏不偏。
+     */
+    private static Component menuHeader(String title, int rgb) {
+        return menuRule().append(styled(" " + title + " ", rgb, true)).append(menuRule());
+    }
+
+    /** 表头两侧的星星（各 8 个，合起来仍是 16 个）。 */
+    private static MutableComponent menuRule() {
+        return Component.literal("✦✦✦✦✦✦✦✦").withStyle(ChatFormatting.DARK_GRAY);
     }
 
     private static MutableComponent styled(String text, int rgb, boolean bold) {
@@ -320,8 +332,7 @@ public final class MenuFlow {
             int size = pageSize();
             int pages = pageCount(total, size);
             int current = Math.min(Math.max(1, page), pages);
-            player.sendSystemMessage(styled(gift ? cfg.itemGift : cfg.itemTeleportPlayer,
-                    0x55FFFF, true).append(menuRule()));
+            player.sendSystemMessage(menuHeader(gift ? cfg.itemGift : cfg.itemTeleportPlayer, 0x55FFFF));
             if (total == 0) {
                 player.sendSystemMessage(Component.literal("  当前没有其他在线玩家。")
                         .withStyle(ChatFormatting.GRAY));
