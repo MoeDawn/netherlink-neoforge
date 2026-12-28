@@ -527,7 +527,7 @@ public final class TeamFlow {
     // ------------------------------------------------------------------
 
     /**
-     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 八个颜色按钮 + 取消。点哪个颜色就用输入框里的名字建队。
+     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 十六个颜色按钮（4×4）+ 取消。点哪个颜色就用输入框里的名字建队。
      * 按钮动作用 CustomAll：客户端点的时候把输入框的值打包，经 {@code netherlink:dialog} 回来。
      */
     private void showCreateDialog(ServerPlayer player) {
@@ -552,7 +552,7 @@ public final class TeamFlow {
                 List.of(dialogButton(TeamData.Text.CONFIRM, 0x55FF55, key)));
     }
 
-    /** 「改队伍颜色」对话框：八个颜色按钮 + 取消，没有输入框。 */
+    /** 「改队伍颜色」对话框：十六个颜色按钮（4×4）+ 取消，没有输入框。 */
     private void showRecolorDialog(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
@@ -564,13 +564,23 @@ public final class TeamFlow {
             actions.add(colorButton(color, (p, tag) -> onRecolor(p, color.key)));
         }
         Dialog d = new MultiActionDialog(common(TeamData.Text.RECOLOR, TeamData.Text.D_RECOLOR_BODY, List.of()),
-                actions, Optional.of(cancelButton()), 2);
+                actions, Optional.of(cancelButton()), TeamData.DIALOG_COLUMNS);
         player.openDialog(Holder.direct(d));
     }
 
-    /** 一个颜色按钮：字就是那个颜色，点了带着输入框里的值回到服务端。 */
+    /** 一个颜色按钮：前面的色块是那个颜色、字是正常颜色（深色当字色看不清），点了带着输入框里的值回到服务端。 */
     private ActionButton colorButton(TeamData.TeamColor color, BiConsumer<ServerPlayer, CompoundTag> onPicked) {
-        return dialogButton(color.label, color.rgb, actions.registerDialogAction(onPicked));
+        MutableComponent label = styled(TeamData.COLOR_SWATCH, color.rgb, true)
+                .append(Component.literal(color.label).withStyle(ChatFormatting.BOLD));
+        return dialogButton(label, actions.registerDialogAction(onPicked));
+    }
+
+    private static ActionButton dialogButton(Component label, String key) {
+        CompoundTag additions = new CompoundTag();
+        additions.putString("k", key);
+        return new ActionButton(new CommonButtonData(label, Optional.empty(),
+                CommonButtonData.DEFAULT_WIDTH),
+                Optional.of(new CustomAll(ActionFlow.CLICK_DIALOG, Optional.of(additions))));
     }
 
     private static ActionButton dialogButton(String label, int rgb, String key) {
@@ -581,11 +591,11 @@ public final class TeamFlow {
                 Optional.of(new CustomAll(ActionFlow.CLICK_DIALOG, Optional.of(additions))));
     }
 
-    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮两列 + 取消。 */
+    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮四列 + 取消。 */
     private void showDialog(ServerPlayer player, String title, String body, String initial,
                             List<ActionButton> actions) {
         Dialog d = new MultiActionDialog(common(title, body, List.of(nameInput(initial))), actions,
-                Optional.of(cancelButton()), 2);
+                Optional.of(cancelButton()), TeamData.DIALOG_COLUMNS);
         player.openDialog(Holder.direct(d));
     }
 
