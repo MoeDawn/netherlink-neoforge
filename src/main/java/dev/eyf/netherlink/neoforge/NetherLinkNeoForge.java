@@ -144,6 +144,7 @@ public class NetherLinkNeoForge {
         // 菜单音效：点按钮的那一声在 ActionFlow 里放（队伍菜单的按钮也从那里过），办成 / 没办成的在队伍结果处放
         actionFlow.setMenuClickSound(menuFlow::playClick);
         teamFlow.setResultSounds(menuFlow::playSuccess, menuFlow::playFail);
+        actionFlow.setResultSounds(menuFlow::playSuccess, menuFlow::playFail);   // AstrBot 确认卡的结果音
         if (teamFlow.enabled()) {
             menuFlow.setTeamOpener(teamFlow::openTeamMenu);   // 功能关着就不显示「组队」按钮
         }

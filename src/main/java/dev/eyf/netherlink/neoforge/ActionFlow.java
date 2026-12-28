@@ -116,8 +116,14 @@ public final class ActionFlow {
 
     private final Map<String, DialogAction> dialogActions = new ConcurrentHashMap<>();
 
-    /** 本地菜单的按钮被点了一下（key 有效、还在寿命内）：主类接上 MenuFlow 的点击音；没接就不响。 */
+    /** 本地菜单的按钮被点了一下（key 有效、还在寿命内），或 AstrBot 确认卡的「确认」「取消」被点了一下：
+     * 主类接上 MenuFlow 的点击音；没接就不响。 */
     private java.util.function.Consumer<ServerPlayer> menuClickSound = p -> {
+    };
+    /** AstrBot 确认卡这一路办成了 / 没办成的音效（也是 MenuFlow 的）。主类接上，没接就不响。 */
+    private java.util.function.Consumer<ServerPlayer> successSound = p -> {
+    };
+    private java.util.function.Consumer<ServerPlayer> failSound = p -> {
     };
 
     private final MinecraftServer server;
@@ -131,6 +137,13 @@ public final class ActionFlow {
     /** 接上本地菜单的点击音（MenuFlow 的 playClick）。菜单和队伍菜单的按钮都走 CLICK_MENU，所以在这里放。 */
     void setMenuClickSound(java.util.function.Consumer<ServerPlayer> sound) {
         this.menuClickSound = sound;
+    }
+
+    /** 接上确认卡的结果音效（MenuFlow 的 playSuccess / playFail）。点按钮的那一声用 {@link #setMenuClickSound}。 */
+    void setResultSounds(java.util.function.Consumer<ServerPlayer> success,
+                         java.util.function.Consumer<ServerPlayer> fail) {
+        this.successSound = success;
+        this.failSound = fail;
     }
 
     // ------------------------------------------------------------------
@@ -147,6 +160,7 @@ public final class ActionFlow {
         net.minecraft.nbt.CompoundTag tag = payload.orElse(null)
                 instanceof net.minecraft.nbt.CompoundTag ct ? ct : null;
         if (CLICK_CONFIRM.equals(id)) {
+            menuClickSound.accept(player);      // 点了就先响一声；办没办成在 executePending 里另外响
             int token = tag != null && tag.contains("t") ? tag.getIntOr("t", 0) : 0;
             if (token != 0) {
                 runSteps(player, token);
@@ -154,6 +168,7 @@ public final class ActionFlow {
             return true;
         }
         if (CLICK_CANCEL.equals(id)) {
+            menuClickSound.accept(player);      // 取消是中性操作：只有这一声
             int token = tag != null && tag.contains("t") ? tag.getIntOr("t", 0) : 0;
             Pending removed = token == 0 ? null : pendingActions.remove(token);
             if (removed != null) {
@@ -749,6 +764,7 @@ public final class ActionFlow {
             String msg = usedActions.containsKey(token)
                     ? "这条确认已经处理过了。"
                     : "确认已失效，请重新发起。本次没有扣任何东西。";
+            failSound.accept(player);
             player.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED));
             return;
         }
@@ -766,6 +782,7 @@ public final class ActionFlow {
                                boolean silent) {
         java.util.function.Consumer<String> tell = msg -> {
             if (!silent) {
+                failSound.accept(player);
                 player.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED));
             }
         };
@@ -881,10 +898,16 @@ public final class ActionFlow {
                     return;
                 }
             }
+            if (!silent) {
+                successSound.accept(player);
+            }
             reportActionResult(token, player.getScoreboardName(), true, "");
         } catch (Exception e) {
             NetherLinkNeoForge.LOGGER.warn("执行 steps 失败（{}）: {}",
                     player.getScoreboardName(), e.getMessage());
+            if (!silent) {
+                failSound.accept(player);
+            }
             reportActionResult(token, player.getScoreboardName(), false, "执行异常：" + e.getMessage());
         }
     }

@@ -68,7 +68,8 @@ import net.minecraft.world.item.ItemStackTemplate;
  * <p>按钮有三种音效（2026-12-28，{@code menu-sound-click / success / fail}）：点按钮「咔」一声；办成了
  * （传送成功、展示成功、送出去了、末影箱打开）有成功音；没办成的（太频繁、对方已下线……）有失败音。
  * 声音怎么认见 {@link SoundId}（三端逐字相同）。点按钮的那一声在 {@code ActionFlow.onClick} 里放 ——
- * 菜单和队伍菜单的按钮都从那里过；办成 / 没办成的在这里放：没办成的提示都走 {@link #sendFail}，
+ * 菜单和队伍菜单的按钮都从那里过（AstrBot 确认卡的「确认」「取消」也在那儿，它的结果音在
+ * {@code ActionFlow.executePending}）；办成 / 没办成的在这里放：没办成的提示都走 {@link #sendFail}，
  * 办成了在广播之后放。取消赠送、隐藏 / 公开好感这类中性操作只有点击音。
  *
  * <p>⚠️ 本文件与 NeoForge 端的同名文件只差包名与日志器；改任何一端时另一端同步。
