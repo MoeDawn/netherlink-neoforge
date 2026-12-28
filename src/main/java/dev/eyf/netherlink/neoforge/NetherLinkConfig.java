@@ -46,6 +46,14 @@ public final class NetherLinkConfig {
     public static final boolean DEFAULT_MENU_GIFT_ENABLE = true;
     public static final long DEFAULT_MENU_COOLDOWN = 3L;
     public static final int DEFAULT_MENU_PLAYER_PAGE_SIZE = 8;
+    // ---- 组队（与 Paper 端 config.yml 的 team-* 键逐字对齐；兜底值与 TeamData 里的相同）----
+    public static final String DEFAULT_MENU_ITEM_TEAM = "组队";
+    public static final boolean DEFAULT_TEAM_ENABLE = true;
+    public static final int DEFAULT_TEAM_MAX_SIZE = 20;
+    public static final int DEFAULT_TEAM_MAX_TEAMS = 20;
+    public static final boolean DEFAULT_TEAM_PVP_DEFAULT = true;
+    public static final boolean DEFAULT_TEAM_NAME_COLOR = true;
+    public static final String DEFAULT_TEAM_DEFAULT_NAME = "相亲相爱一家人";
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -65,13 +73,22 @@ public final class NetherLinkConfig {
     public final boolean menuGiftEnable;
     public final long menuCooldownSec;
     public final int menuPlayerPageSize;
+    public final String menuItemTeam;
+    public final boolean teamEnable;
+    public final int teamMaxSize;
+    public final int teamMaxTeams;
+    public final boolean teamPvpDefault;
+    public final boolean teamNameColor;
+    public final String teamDefaultName;
 
     private NetherLinkConfig(String host, int port, String url, String token, String serverName,
                              String wakePrefixesRaw, boolean menuEnable, String menuTriggersRaw,
                              String menuTitle, String menuItemTeleportPlayer,
                              String menuItemTeleportDeath, String menuItemShowItem,
                              String menuItemGift, boolean menuGiftEnable,
-                             long menuCooldownSec, int menuPlayerPageSize) {
+                             long menuCooldownSec, int menuPlayerPageSize,
+                             String menuItemTeam, boolean teamEnable, int teamMaxSize, int teamMaxTeams,
+                             boolean teamPvpDefault, boolean teamNameColor, String teamDefaultName) {
         this.host = host;
         this.port = port;
         this.url = url;
@@ -88,6 +105,13 @@ public final class NetherLinkConfig {
         this.menuGiftEnable = menuGiftEnable;
         this.menuCooldownSec = menuCooldownSec;
         this.menuPlayerPageSize = menuPlayerPageSize;
+        this.menuItemTeam = menuItemTeam;
+        this.teamEnable = teamEnable;
+        this.teamMaxSize = teamMaxSize;
+        this.teamMaxTeams = teamMaxTeams;
+        this.teamPvpDefault = teamPvpDefault;
+        this.teamNameColor = teamNameColor;
+        this.teamDefaultName = teamDefaultName;
     }
 
     /**
@@ -131,7 +155,14 @@ public final class NetherLinkConfig {
                 str(json, "menu-item-gift", DEFAULT_MENU_ITEM_GIFT),
                 bool(json, "menu-gift-enable", DEFAULT_MENU_GIFT_ENABLE),
                 num(json, "menu-teleport-cooldown", (int) DEFAULT_MENU_COOLDOWN),
-                num(json, "menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE)
+                num(json, "menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE),
+                str(json, "menu-item-team", DEFAULT_MENU_ITEM_TEAM),
+                bool(json, "team-enable", DEFAULT_TEAM_ENABLE),
+                num(json, "team-max-size", DEFAULT_TEAM_MAX_SIZE),
+                num(json, "team-max-teams", DEFAULT_TEAM_MAX_TEAMS),
+                bool(json, "team-pvp-default", DEFAULT_TEAM_PVP_DEFAULT),
+                bool(json, "team-name-color", DEFAULT_TEAM_NAME_COLOR),
+                str(json, "team-default-name", DEFAULT_TEAM_DEFAULT_NAME)
         );
     }
 
@@ -164,6 +195,15 @@ public final class NetherLinkConfig {
             o.addProperty("menu-teleport-cooldown", DEFAULT_MENU_COOLDOWN);
             o.addProperty("_comment_menu_page_size", "玩家列表每页几人，0 = 不分页");
             o.addProperty("menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE);
+            o.addProperty("_comment_team", "组队（本地菜单，不经 AstrBot）。team-max-size 每队人数上限，team-max-teams 全服队伍数上限");
+            o.addProperty("menu-item-team", DEFAULT_MENU_ITEM_TEAM);
+            o.addProperty("team-enable", DEFAULT_TEAM_ENABLE);
+            o.addProperty("team-max-size", DEFAULT_TEAM_MAX_SIZE);
+            o.addProperty("team-max-teams", DEFAULT_TEAM_MAX_TEAMS);
+            o.addProperty("_comment_team_pvp", "team-pvp-default 新队伍默认能不能打队友；team-name-color 给同队玩家的名字上色");
+            o.addProperty("team-pvp-default", DEFAULT_TEAM_PVP_DEFAULT);
+            o.addProperty("team-name-color", DEFAULT_TEAM_NAME_COLOR);
+            o.addProperty("team-default-name", DEFAULT_TEAM_DEFAULT_NAME);
             Files.writeString(file, GSON.toJson(o) + "\n", StandardCharsets.UTF_8);
             NetherLinkNeoForge.LOGGER.info("已生成默认配置: {}", file);
         } catch (IOException e) {

@@ -54,6 +54,8 @@ public final class ActionFlow {
     static final Identifier CLICK_CONFIRM = Identifier.fromNamespaceAndPath("netherlink", "confirm");
     static final Identifier CLICK_CANCEL = Identifier.fromNamespaceAndPath("netherlink", "cancel");
     static final Identifier CLICK_MENU = Identifier.fromNamespaceAndPath("netherlink", "menu");
+    /** 对话框按钮的通道（组队用，见 TeamFlow）：payload 里带 k，与菜单按钮同一套一次性 key。 */
+    static final Identifier CLICK_DIALOG = Identifier.fromNamespaceAndPath("netherlink", "dialog");
 
     /**
      * 一个待确认的动作：steps 原文 + **发卡时**读到的槽位快照。
@@ -98,6 +100,11 @@ public final class ActionFlow {
     private record MenuAction(Runnable action, long createdAt) {
     }
 
+    /** 对话框按钮的回调（组队的创建 / 改名字 / 改颜色，见 TeamFlow）：payload 里的 k → 动作。 */
+    private record DialogAction(java.util.function.BiConsumer<ServerPlayer, net.minecraft.nbt.CompoundTag> action,
+                                long createdAt) {
+    }
+
     /** 菜单按钮点了还能生效多久（毫秒）。与 Paper 端点击回调的 lifetime（1 小时）一致。 */
     private static final long MENU_ACTION_LIFETIME_MS = 60L * 60L * 1000L;
     /** 两次清理之间至少隔多久（毫秒）。登记在主线程、每渲染一个按钮一次，不能每次都全表扫。 */
@@ -106,6 +113,8 @@ public final class ActionFlow {
     private final Map<String, MenuAction> menuActions = new ConcurrentHashMap<>();
     /** 下一次可以扫过期动作的时刻（epoch millis）。 */
     private volatile long nextMenuSweep;
+
+    private final Map<String, DialogAction> dialogActions = new ConcurrentHashMap<>();
 
     private final MinecraftServer server;
     private final ItemTool items;
@@ -154,6 +163,15 @@ public final class ActionFlow {
             }
             return true;
         }
+        if (CLICK_DIALOG.equals(id)) {
+            String key = tag != null && tag.contains("k") ? tag.getStringOr("k", "") : "";
+            DialogAction act = dialogActions.remove(key);
+            // 对话框按钮同样一次性：点了就移除；过期的不算
+            if (act != null && System.currentTimeMillis() - act.createdAt() <= MENU_ACTION_LIFETIME_MS) {
+                act.action().accept(player, tag == null ? new net.minecraft.nbt.CompoundTag() : tag);
+            }
+            return true;
+        }
         return false;
     }
 
@@ -162,6 +180,14 @@ public final class ActionFlow {
         sweepMenuActions();
         String key = UUID.randomUUID().toString();
         menuActions.put(key, new MenuAction(action, System.currentTimeMillis()));
+        return key;
+    }
+
+    /** 对话框按钮登记一次性回调（TeamFlow 用）；过期规则与菜单按钮相同。 */
+    String registerDialogAction(java.util.function.BiConsumer<ServerPlayer, net.minecraft.nbt.CompoundTag> action) {
+        sweepMenuActions();
+        String key = UUID.randomUUID().toString();
+        dialogActions.put(key, new DialogAction(action, System.currentTimeMillis()));
         return key;
     }
 
@@ -179,6 +205,7 @@ public final class ActionFlow {
         nextMenuSweep = now + MENU_SWEEP_INTERVAL_MS;
         long oldest = now - MENU_ACTION_LIFETIME_MS;
         menuActions.entrySet().removeIf(e -> e.getValue().createdAt() < oldest);
+        dialogActions.entrySet().removeIf(e -> e.getValue().createdAt() < oldest);
     }
 
     // ------------------------------------------------------------------

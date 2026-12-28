@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import com.google.gson.Gson;
@@ -41,7 +42,8 @@ import net.minecraft.world.item.ItemStackTemplate;
  *
  * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词**整条相等**
  * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报；主菜单四项：
- * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；最下面一行是自己的好感
+ * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；主类接了 TeamFlow 时再多一项
+ * 「组队」（2026-12-28，本地队伍，规则与文案在 TeamData）；最下面一行是自己的好感
  * 和「隐藏 / 公开」开关；玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
  * 每行后面跟着那个玩家的好感（本人隐藏了的写明「已隐藏好感」）。
  *
@@ -67,6 +69,7 @@ public final class MenuFlow {
         String itemTeleportDeath = "传送到死亡点";
         String itemShowItem = "展示手上的物品";
         String itemGift = "赠送手上的物品";
+        String itemTeam = TeamData.Text.DEFAULT_LABEL;
         boolean giftEnable = true;
         long cooldownSec = 3L;
         int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
@@ -84,6 +87,9 @@ public final class MenuFlow {
 
     /** 存盘的版本号：每改一次隐藏名单加一。晚到的旧写靠它放弃，不让旧名单盖掉新的。 */
     private volatile int dataVersion;
+
+    /** 主类接了 TeamFlow 时非 null：主菜单「组队」按钮点了去哪。 */
+    private Consumer<ServerPlayer> teamOpener;
 
     private final MinecraftServer server;
     private final ActionFlow actions;
@@ -103,6 +109,11 @@ public final class MenuFlow {
         this.karmaOf = karmaOf;
         this.connectedToAstrBot = connectedToAstrBot;
         this.dataFile = dataFile;
+    }
+
+    /** 主类接上组队（TeamFlow）：主菜单多一项「组队」，点了进 openTeamMenu。 */
+    void setTeamOpener(Consumer<ServerPlayer> opener) {
+        this.teamOpener = opener;
     }
 
     MenuConfig config() {
@@ -200,6 +211,12 @@ public final class MenuFlow {
                         .append(menuButton(cfg.itemGift, 0xFFFF55,
                                 Component.literal("把手上的整组物品送给在线的玩家，对方不用确认"),
                                 () -> sendPlayerMenu(player, 1, true))));
+            }
+            if (teamOpener != null) {
+                // 第五项：组队。只是入口，点进去的全在 TeamFlow
+                player.sendSystemMessage(Component.literal(" ")
+                        .append(menuButton(cfg.itemTeam, 0x5555FF,
+                                Component.literal(TeamData.Text.H_TEAM_BUTTON), () -> teamOpener.accept(player))));
             }
             sendKarmaLine(player);
         } catch (Exception e) {
