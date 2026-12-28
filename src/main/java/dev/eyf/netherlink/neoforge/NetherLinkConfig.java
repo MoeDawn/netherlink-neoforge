@@ -30,6 +30,8 @@ public final class NetherLinkConfig {
     // ---- 默认值：与 Paper 端逐字对齐 ----
     public static final String DEFAULT_HOST = "127.0.0.1";
     public static final int DEFAULT_PORT = 8765;
+    /** 整条连接地址；空串 = 没填，按 host / port 连（见 {@code WsAddress}）。 */
+    public static final String DEFAULT_URL = "";
     public static final String DEFAULT_TOKEN = "change-me";
     public static final String DEFAULT_SERVER_NAME = "mc";
     public static final String DEFAULT_WAKE_PREFIXES = "ai,助手";
@@ -49,6 +51,7 @@ public final class NetherLinkConfig {
 
     public final String host;
     public final int port;
+    public final String url;
     public final String token;
     public final String serverName;
     public final String wakePrefixesRaw;
@@ -63,7 +66,7 @@ public final class NetherLinkConfig {
     public final long menuCooldownSec;
     public final int menuPlayerPageSize;
 
-    private NetherLinkConfig(String host, int port, String token, String serverName,
+    private NetherLinkConfig(String host, int port, String url, String token, String serverName,
                              String wakePrefixesRaw, boolean menuEnable, String menuTriggersRaw,
                              String menuTitle, String menuItemTeleportPlayer,
                              String menuItemTeleportDeath, String menuItemShowItem,
@@ -71,6 +74,7 @@ public final class NetherLinkConfig {
                              long menuCooldownSec, int menuPlayerPageSize) {
         this.host = host;
         this.port = port;
+        this.url = url;
         this.token = token;
         this.serverName = serverName;
         this.wakePrefixesRaw = wakePrefixesRaw;
@@ -114,6 +118,7 @@ public final class NetherLinkConfig {
         return new NetherLinkConfig(
                 str(json, "host", DEFAULT_HOST),
                 num(json, "port", DEFAULT_PORT),
+                str(json, "url", DEFAULT_URL),
                 str(json, "token", DEFAULT_TOKEN),
                 str(json, "server-name", DEFAULT_SERVER_NAME),
                 str(json, "wake-prefixes", DEFAULT_WAKE_PREFIXES),
@@ -135,24 +140,19 @@ public final class NetherLinkConfig {
         try {
             Files.createDirectories(file.getParent());
             JsonObject o = new JsonObject();
-            o.addProperty("_comment", "NetherLink MC 端配置（Fabric 版）。键名与默认值"
-                    + "与 Paper 端 netherlink-plugin 的 config.yml 一致。");
+            o.addProperty("_comment", "NetherLink MC 端配置。键名与默认值与 Paper 端一致。");
             o.addProperty("host", DEFAULT_HOST);
-            o.addProperty("_comment_port", "AstrBot 插件监听的 WebSocket 端口，须与 ws_ports 对应");
+            o.addProperty("_comment_port", "AstrBot 侧 ws_ports 里的一个端口");
             o.addProperty("port", DEFAULT_PORT);
-            o.addProperty("_comment_token", "必须与 AstrBot 插件配置的 auth_token 一致");
+            o.addProperty("_comment_url", "可选：整条连接地址，填了就不看 host 和 port。面板服只放行 443 时，这里填 wss:// 地址");
+            o.addProperty("url", DEFAULT_URL);
+            o.addProperty("_comment_token", "必须与 AstrBot 侧的 auth_token 一致");
             o.addProperty("token", DEFAULT_TOKEN);
-            o.addProperty("_comment_server_name", "本服务器的标识（握手时上报）。"
-                    + "显示名不在这里控制——QQ 群前缀、模板 {server}、AI 上下文里的"
-                    + "服务器名统一由 AstrBot 插件的 ws_ports（冒号前那段）决定");
+            o.addProperty("_comment_server_name", "本服的标识，多台服时每台要不一样（显示名不在这里改）");
             o.addProperty("server-name", DEFAULT_SERVER_NAME);
-            o.addProperty("_comment_wake_prefixes", "游戏内机器人唤醒词（逗号分隔），"
-                    + "以它开头的消息交给 AI 处理");
+            o.addProperty("_comment_wake_prefixes", "游戏内唤醒词，逗号分隔");
             o.addProperty("wake-prefixes", DEFAULT_WAKE_PREFIXES);
-            o.addProperty("_comment_menu", "本地菜单（全在 MC 端完成，不经 AstrBot、不消耗好感）。"
-                    + "menu-triggers 是触发词（整条消息相等才触发，英文不分大小写）。"
-                    + "menu-gift-enable 是「赠送手上的物品」的开关；"
-                    + "menu-teleport-cooldown 是传送、展示与赠送共用的冷却秒数（0 = 无冷却）。");
+            o.addProperty("_comment_menu", "本地菜单（不经 AstrBot）。menu-triggers 是触发词，menu-teleport-cooldown 是共用冷却秒数（0 = 无冷却）");
             o.addProperty("menu-enable", DEFAULT_MENU_ENABLE);
             o.addProperty("menu-triggers", DEFAULT_MENU_TRIGGERS);
             o.addProperty("menu-title", DEFAULT_MENU_TITLE);
@@ -162,7 +162,7 @@ public final class NetherLinkConfig {
             o.addProperty("menu-item-gift", DEFAULT_MENU_ITEM_GIFT);
             o.addProperty("menu-gift-enable", DEFAULT_MENU_GIFT_ENABLE);
             o.addProperty("menu-teleport-cooldown", DEFAULT_MENU_COOLDOWN);
-            o.addProperty("_comment_menu_page_size", "玩家列表每页几人（0 或负数 = 不分页）");
+            o.addProperty("_comment_menu_page_size", "玩家列表每页几人，0 = 不分页");
             o.addProperty("menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE);
             Files.writeString(file, GSON.toJson(o) + "\n", StandardCharsets.UTF_8);
             NetherLinkNeoForge.LOGGER.info("已生成默认配置: {}", file);

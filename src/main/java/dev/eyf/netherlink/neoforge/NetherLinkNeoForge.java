@@ -132,11 +132,23 @@ public class NetherLinkNeoForge {
         applyMenuConfig(cfg);
         this.menuFlow.loadData();     // 谁隐藏了自己的好感
 
-        wsClient = new AstrBotWsClient(LOGGER, mainThread,
-                cfg.host, cfg.port, cfg.token, this.serverName);
-        wsClient.connect();
-        LOGGER.info("NetherLink(NeoForge) 已启用，目标 AstrBot: {}:{}（唤醒词: {}，服务器标识: {}）",
-                cfg.host, cfg.port, wakePrefixes, this.serverName);
+        // 地址怎么定在 WsAddress 里（三端逐字相同）：url 优先，没填才按 host / port 拼。
+        // 配置写错时**不连、不重试**，把原因明说在启动日志里。
+        java.util.List<String> hints = WsFailure.untouched(cfg.url, cfg.host, cfg.token, this.serverName);
+        for (String hint : hints) {
+            LOGGER.warn("NetherLink(NeoForge) 配置提醒：{}", hint);
+        }
+        WsAddress.Result address = WsAddress.resolve(cfg.url, cfg.host, cfg.port);
+        if (address.valid()) {
+            wsClient = new AstrBotWsClient(LOGGER, mainThread,
+                    address.uri, cfg.token, this.serverName, hints);
+            wsClient.connect();
+            LOGGER.info("NetherLink(NeoForge) 已启用，目标 AstrBot: {}（唤醒词: {}，服务器标识: {}）",
+                    address.uri, wakePrefixes, this.serverName);
+        } else {
+            LOGGER.error("NetherLink(NeoForge): 配置无效（{}），不连接 AstrBot。"
+                    + "url 要以 ws:// 或 wss:// 开头，留空则按 host / port 连", address.error);
+        }
     }
 
     @SubscribeEvent
