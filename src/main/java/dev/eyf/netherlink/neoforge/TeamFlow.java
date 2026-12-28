@@ -106,6 +106,11 @@ public final class TeamFlow {
     };
     /** 「组队」两个字：就是主菜单那个按钮的配置值（默认值见 TeamData.Text）。 */
     private String label = TeamData.Text.DEFAULT_LABEL;
+    /** 办成了 / 没办成的音效（都是 MenuFlow 的）；主类接上，没接就不响。点按钮的那一声在 ActionFlow 里统一放。 */
+    private Consumer<ServerPlayer> successSound = p -> {
+    };
+    private Consumer<ServerPlayer> failSound = p -> {
+    };
 
     TeamFlow(MinecraftServer server, ActionFlow actions, Logger log, Path dataFile) {
         this.server = server;
@@ -132,6 +137,12 @@ public final class TeamFlow {
         if (label != null && !label.isBlank()) {
             this.label = label;
         }
+    }
+
+    /** 接上组队操作的结果音效：办成了响一声，没办成（红字）响另一声。 */
+    void setResultSounds(Consumer<ServerPlayer> success, Consumer<ServerPlayer> fail) {
+        this.successSound = success;
+        this.failSound = fail;
     }
 
     /** 把配置里的组队键套上来（键缺失用默认值，与 Paper 端口径一致）。 */
@@ -484,7 +495,7 @@ public final class TeamFlow {
     private void doInvite(ServerPlayer player, String targetName) {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null || target.hasDisconnected()) {
-            player.sendSystemMessage(red(TeamData.Text.gone(targetName)));
+            sendFail(player, red(TeamData.Text.gone(targetName)));
             return;
         }
         TeamData.Result r = data.invite(player.getUUID(), target.getUUID(), target.getScoreboardName(),
@@ -621,7 +632,7 @@ public final class TeamFlow {
         }
         String problem = TeamData.nameProblem(raw);
         if (problem != null) {
-            p.sendSystemMessage(red(problem));
+            sendFail(p, red(problem));
             showCreateDialog(p);        // 名字不行就让他再输一次，别的什么都不用重填
             return;
         }
@@ -662,6 +673,11 @@ public final class TeamFlow {
 
     /** 操作者一句话；要单独通知的人一句话；其余在线队员一句通知（不重复发给前者）。 */
     private void deliver(ServerPlayer actor, TeamData.Result r) {
+        if (r.ok) {
+            successSound.accept(actor);
+        } else {
+            failSound.accept(actor);
+        }
         actor.sendSystemMessage(styled(r.message, r.ok ? 0x55FF55 : 0xFF5555, false));
         if (r.to != null) {
             ServerPlayer x = server.getPlayerList().getPlayer(r.to);
@@ -869,6 +885,12 @@ public final class TeamFlow {
 
     private static Component red(String text) {
         return styled(text, 0xFF5555, false);
+    }
+
+    /** 没办成的一句话（红字）+ 失败音。走 Result 的那些在 deliver 里响，这里是没进 Result 的两处。 */
+    private void sendFail(ServerPlayer player, Component line) {
+        failSound.accept(player);
+        player.sendSystemMessage(line);
     }
 
     /** 带一次性点击回调的按钮，悬停显示一段文字（与 MenuFlow 的按钮同一套写法）。 */

@@ -46,6 +46,12 @@ public final class NetherLinkConfig {
     public static final boolean DEFAULT_MENU_GIFT_ENABLE = true;
     public static final long DEFAULT_MENU_COOLDOWN = 3L;
     public static final int DEFAULT_MENU_PLAYER_PAGE_SIZE = 8;
+    // ---- 末影箱与菜单音效（与 Paper 端 config.yml 的同名键逐字对齐）----
+    public static final String DEFAULT_MENU_ITEM_ENDER_CHEST = "末影箱";
+    public static final boolean DEFAULT_MENU_ENDER_CHEST_ENABLE = true;
+    public static final String DEFAULT_MENU_SOUND_CLICK = "minecraft:ui.button.click";
+    public static final String DEFAULT_MENU_SOUND_SUCCESS = "minecraft:entity.experience_orb.pickup";
+    public static final String DEFAULT_MENU_SOUND_FAIL = "minecraft:block.vault.reject_rewarded_player";
     // ---- 组队（与 Paper 端 config.yml 的 team-* 键逐字对齐；兜底值与 TeamData 里的相同）----
     public static final String DEFAULT_MENU_ITEM_TEAM = "组队";
     public static final boolean DEFAULT_TEAM_ENABLE = true;
@@ -73,6 +79,11 @@ public final class NetherLinkConfig {
     public final boolean menuGiftEnable;
     public final long menuCooldownSec;
     public final int menuPlayerPageSize;
+    public final String menuItemEnderChest;
+    public final boolean menuEnderChestEnable;
+    public final String menuSoundClick;
+    public final String menuSoundSuccess;
+    public final String menuSoundFail;
     public final String menuItemTeam;
     public final boolean teamEnable;
     public final int teamMaxSize;
@@ -87,6 +98,8 @@ public final class NetherLinkConfig {
                              String menuItemTeleportDeath, String menuItemShowItem,
                              String menuItemGift, boolean menuGiftEnable,
                              long menuCooldownSec, int menuPlayerPageSize,
+                             String menuItemEnderChest, boolean menuEnderChestEnable,
+                             String menuSoundClick, String menuSoundSuccess, String menuSoundFail,
                              String menuItemTeam, boolean teamEnable, int teamMaxSize, int teamMaxTeams,
                              boolean teamPvpDefault, boolean teamNameColor, String teamDefaultName) {
         this.host = host;
@@ -105,6 +118,11 @@ public final class NetherLinkConfig {
         this.menuGiftEnable = menuGiftEnable;
         this.menuCooldownSec = menuCooldownSec;
         this.menuPlayerPageSize = menuPlayerPageSize;
+        this.menuItemEnderChest = menuItemEnderChest;
+        this.menuEnderChestEnable = menuEnderChestEnable;
+        this.menuSoundClick = menuSoundClick;
+        this.menuSoundSuccess = menuSoundSuccess;
+        this.menuSoundFail = menuSoundFail;
         this.menuItemTeam = menuItemTeam;
         this.teamEnable = teamEnable;
         this.teamMaxSize = teamMaxSize;
@@ -156,6 +174,11 @@ public final class NetherLinkConfig {
                 bool(json, "menu-gift-enable", DEFAULT_MENU_GIFT_ENABLE),
                 num(json, "menu-teleport-cooldown", (int) DEFAULT_MENU_COOLDOWN),
                 num(json, "menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE),
+                str(json, "menu-item-ender-chest", DEFAULT_MENU_ITEM_ENDER_CHEST),
+                bool(json, "menu-ender-chest-enable", DEFAULT_MENU_ENDER_CHEST_ENABLE),
+                sound(json, "menu-sound-click", DEFAULT_MENU_SOUND_CLICK),
+                sound(json, "menu-sound-success", DEFAULT_MENU_SOUND_SUCCESS),
+                sound(json, "menu-sound-fail", DEFAULT_MENU_SOUND_FAIL),
                 str(json, "menu-item-team", DEFAULT_MENU_ITEM_TEAM),
                 bool(json, "team-enable", DEFAULT_TEAM_ENABLE),
                 num(json, "team-max-size", DEFAULT_TEAM_MAX_SIZE),
@@ -195,6 +218,13 @@ public final class NetherLinkConfig {
             o.addProperty("menu-teleport-cooldown", DEFAULT_MENU_COOLDOWN);
             o.addProperty("_comment_menu_page_size", "玩家列表每页几人，0 = 不分页");
             o.addProperty("menu-player-page-size", DEFAULT_MENU_PLAYER_PAGE_SIZE);
+            o.addProperty("_comment_ender_chest", "主菜单「末影箱」那一项：menu-item-ender-chest 是名字，menu-ender-chest-enable 关掉就不显示");
+            o.addProperty("menu-item-ender-chest", DEFAULT_MENU_ITEM_ENDER_CHEST);
+            o.addProperty("menu-ender-chest-enable", DEFAULT_MENU_ENDER_CHEST_ENABLE);
+            o.addProperty("_comment_sounds", "三个音效：点按钮 / 办成了 / 没办成。填声音 ID 或 Paper 那种大写名，填空 = 不响");
+            o.addProperty("menu-sound-click", DEFAULT_MENU_SOUND_CLICK);
+            o.addProperty("menu-sound-success", DEFAULT_MENU_SOUND_SUCCESS);
+            o.addProperty("menu-sound-fail", DEFAULT_MENU_SOUND_FAIL);
             o.addProperty("_comment_team", "组队（本地菜单，不经 AstrBot）。team-max-size 每队人数上限，team-max-teams 全服队伍数上限");
             o.addProperty("menu-item-team", DEFAULT_MENU_ITEM_TEAM);
             o.addProperty("team-enable", DEFAULT_TEAM_ENABLE);
@@ -208,6 +238,19 @@ public final class NetherLinkConfig {
             NetherLinkNeoForge.LOGGER.info("已生成默认配置: {}", file);
         } catch (IOException e) {
             NetherLinkNeoForge.LOGGER.warn("写默认配置失败（将用内存默认值运行）: {}", e.getMessage());
+        }
+    }
+
+    /** 音效键：和 str 一样，但空串不回退默认值 —— 填空就是「不响」。认不出的值由 MenuFlow 安静地换成默认值。 */
+    private static String sound(JsonObject o, String key, String def) {
+        if (o == null || !o.has(key)) {
+            return def;
+        }
+        try {
+            return o.get(key).getAsString();
+        } catch (Exception e) {
+            NetherLinkNeoForge.LOGGER.warn("配置项 {} 类型不对，已回退默认值", key);
+            return def;
         }
     }
 

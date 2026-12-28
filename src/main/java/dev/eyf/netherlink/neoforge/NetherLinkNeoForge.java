@@ -141,6 +141,9 @@ public class NetherLinkNeoForge {
         teamFlow.loadData();     // 队伍（netherlink-team-data.json）；顺手把队伍镜像到记分板，给成员名字上色
         teamFlow.setLabel(menuFlow.config().itemTeam);
         teamFlow.setMainMenu(menuFlow::openMainMenu);
+        // 菜单音效：点按钮的那一声在 ActionFlow 里放（队伍菜单的按钮也从那里过），办成 / 没办成的在队伍结果处放
+        actionFlow.setMenuClickSound(menuFlow::playClick);
+        teamFlow.setResultSounds(menuFlow::playSuccess, menuFlow::playFail);
         if (teamFlow.enabled()) {
             menuFlow.setTeamOpener(teamFlow::openTeamMenu);   // 功能关着就不显示「组队」按钮
         }
@@ -675,6 +678,10 @@ public class NetherLinkNeoForge {
         if (!cfg.menuItemTeam.isEmpty()) m.itemTeam = cfg.menuItemTeam;
         m.cooldownSec = cfg.menuCooldownSec;
         m.playerPageSize = cfg.menuPlayerPageSize;
+        if (!cfg.menuItemEnderChest.isEmpty()) m.itemEnderChest = cfg.menuItemEnderChest;
+        m.enderChestEnable = cfg.menuEnderChestEnable;
+        // 三个音效：空 = 不响，认不出的用默认值（与 Paper 端同一口径）
+        menuFlow.applySounds(cfg.menuSoundClick, cfg.menuSoundSuccess, cfg.menuSoundFail);
     }
 
     private void sendCommandResult(String id, boolean ok, String output) {

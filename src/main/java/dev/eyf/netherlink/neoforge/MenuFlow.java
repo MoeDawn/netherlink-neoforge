@@ -26,14 +26,21 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.TextColor;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.SimpleMenuProvider;
+import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
 
@@ -43,7 +50,9 @@ import net.minecraft.world.item.ItemStackTemplate;
  * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词**整条相等**
  * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报；主菜单四项：
  * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；主类接了 TeamFlow 时再多一项
- * 「组队」（2026-12-28，本地队伍，规则与文案在 TeamData）；最下面一行是自己的好感
+ * 「组队」（2026-12-28，本地队伍，规则与文案在 TeamData）；末影箱开着时再多一项
+ * 「末影箱」（2026-12-28，打开的就是原版那个界面，里面是自己的东西，没有冷却、不花好感）；
+ * 最下面一行是自己的好感
  * 和「隐藏 / 公开」开关；玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
  * 每行后面跟着那个玩家的好感（本人隐藏了的写明「已隐藏好感」）。
  *
@@ -55,6 +64,12 @@ import net.minecraft.world.item.ItemStackTemplate;
  * <p>🔴 传送、展示与**赠送**共用冷却闸门（{@code menu-teleport-cooldown} 同值）——
  * 后两个是全服广播，连点会刷屏。赠送先私聊确认（写明送什么、给谁），点「确认赠送」才动东西；
  * 对方不用确认，背包满了掉在他脚边。
+ *
+ * <p>按钮有三种音效（2026-12-28，{@code menu-sound-click / success / fail}）：点按钮「咔」一声；办成了
+ * （传送成功、展示成功、送出去了、末影箱打开）有成功音；没办成的（太频繁、对方已下线……）有失败音。
+ * 声音怎么认见 {@link SoundId}（三端逐字相同）。点按钮的那一声在 {@code ActionFlow.onClick} 里放 ——
+ * 菜单和队伍菜单的按钮都从那里过；办成 / 没办成的在这里放：没办成的提示都走 {@link #sendFail}，
+ * 办成了在广播之后放。取消赠送、隐藏 / 公开好感这类中性操作只有点击音。
  *
  * <p>⚠️ 本文件与 NeoForge 端的同名文件只差包名与日志器；改任何一端时另一端同步。
  */
@@ -70,9 +85,15 @@ public final class MenuFlow {
         String itemShowItem = "展示手上的物品";
         String itemGift = "赠送手上的物品";
         String itemTeam = TeamData.Text.DEFAULT_LABEL;
+        String itemEnderChest = "末影箱";
         boolean giftEnable = true;
+        boolean enderChestEnable = true;
         long cooldownSec = 3L;
         int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
+        /** 三种音效；null = 不响（主类 applySounds 时按配置解析）。 */
+        SoundEvent clickSound;
+        SoundEvent successSound;
+        SoundEvent failSound;
     }
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -114,6 +135,46 @@ public final class MenuFlow {
     /** 主类接上组队（TeamFlow）：主菜单多一项「组队」，点了进 openTeamMenu。 */
     void setTeamOpener(Consumer<ServerPlayer> opener) {
         this.teamOpener = opener;
+    }
+
+    /**
+     * 把配置里的三个音效键套上来（{@code menu-sound-click / success / fail}）：空 = 不响；
+     * 认不出的、或注册表里没有的，安静地用默认值。声音 ID 与 Paper 那种大写名都认（{@link SoundId}）。
+     */
+    void applySounds(String click, String success, String fail) {
+        cfg.clickSound = soundOrDefault(click, NetherLinkConfig.DEFAULT_MENU_SOUND_CLICK);
+        cfg.successSound = soundOrDefault(success, NetherLinkConfig.DEFAULT_MENU_SOUND_SUCCESS);
+        cfg.failSound = soundOrDefault(fail, NetherLinkConfig.DEFAULT_MENU_SOUND_FAIL);
+    }
+
+    /** 配置里的一个音效 → 注册表里的声音：空 = null（不响）；认不出、或注册表里没有的用默认值。 */
+    static SoundEvent soundOrDefault(String raw, String def) {
+        String id = SoundId.normalize(raw);
+        SoundEvent s = id == null ? null : resolveSound(id);
+        return id == null || (s == null && !id.isEmpty()) ? resolveSound(SoundId.normalize(def)) : s;
+    }
+
+    /**
+     * 规范化之后的一个音效（{@link SoundId#normalize} 的结果）→ 注册表里的声音；没有就 null。
+     *
+     * <p>带冒号的是声音 ID，直接取；大写名是 Paper 那种叫法，只能拿注册表里的声音逐个对
+     * （{@link SoundId#paperName}）—— 那个名字没法靠替换字符变回 ID。
+     */
+    static SoundEvent resolveSound(String id) {
+        if (id.isEmpty()) {
+            return null;
+        }
+        if (id.indexOf(':') >= 0) {
+            Identifier key = Identifier.tryParse(id);
+            return key == null ? null : BuiltInRegistries.SOUND_EVENT.getOptional(key).orElse(null);
+        }
+        for (SoundEvent e : BuiltInRegistries.SOUND_EVENT) {
+            Identifier k = BuiltInRegistries.SOUND_EVENT.getKey(e);
+            if (k != null && SoundId.paperName(k.toString()).equals(id)) {
+                return e;
+            }
+        }
+        return null;
     }
 
     MenuConfig config() {
@@ -217,6 +278,12 @@ public final class MenuFlow {
                 player.sendSystemMessage(Component.literal(" ")
                         .append(menuButton(cfg.itemTeam, 0x5555FF,
                                 Component.literal(TeamData.Text.H_TEAM_BUTTON), () -> teamOpener.accept(player))));
+            }
+            if (cfg.enderChestEnable) {
+                // 末影箱：打开的就是原版那个界面，里面是自己的东西。没有冷却、不花好感
+                player.sendSystemMessage(Component.literal(" ")
+                        .append(menuButton(cfg.itemEnderChest, 0xAA00AA,
+                                Component.literal("打开自己的末影箱"), () -> openEnderChest(player))));
             }
             sendKarmaLine(player);
         } catch (Exception e) {
@@ -461,13 +528,12 @@ public final class MenuFlow {
     /** 展示手上的物品给全服（带悬停详情）。🔴 过冷却闸门（全服广播，连点=刷屏）。 */
     private void showHeldItem(ServerPlayer player) {
         if (!cooldownOk(player)) {
-            player.sendSystemMessage(Component.literal("展示太频繁，请稍候。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, "展示太频繁，请稍候。");
             return;
         }
         ItemStack held = player.getInventory().getSelectedItem();
         if (held.isEmpty()) {
-            player.sendSystemMessage(Component.literal("你手上没有东西。")
+            sendFail(player, Component.literal("你手上没有东西。")
                     .withStyle(ChatFormatting.GRAY));
             return;
         }
@@ -480,6 +546,7 @@ public final class MenuFlow {
                 .append(Component.literal("展示了一件物品  ")
                         .withStyle(ChatFormatting.WHITE));
         server.getPlayerList().broadcastSystemMessage(head.copy().append(body), false);
+        playSuccess(player);
     }
 
     /**
@@ -491,14 +558,13 @@ public final class MenuFlow {
     private void askGift(ServerPlayer player, String targetName, int page) {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null) {
-            player.sendSystemMessage(Component.literal(targetName + " 已不在线。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, targetName + " 已不在线。");
             sendPlayerMenu(player, page, true);   // 名单变了，顺手重开一页
             return;
         }
         ItemStack held = player.getInventory().getSelectedItem();
         if (held.isEmpty()) {
-            player.sendSystemMessage(Component.literal("你手上没有东西。")
+            sendFail(player, Component.literal("你手上没有东西。")
                     .withStyle(ChatFormatting.GRAY));
             return;
         }
@@ -527,21 +593,18 @@ public final class MenuFlow {
     private void giveHeldTo(ServerPlayer player, String targetName, ItemStack captured) {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null) {
-            player.sendSystemMessage(Component.literal(targetName + " 已不在线。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, targetName + " 已不在线。");
             return;
         }
         ItemStack held = player.getInventory().getSelectedItem();
         // isSameItemSameComponents 只比类型与组件；数量另比：手上的不能比确认时看到的还少
         if (held.isEmpty() || !ItemStack.isSameItemSameComponents(held, captured)
                 || held.getCount() < captured.getCount()) {
-            player.sendSystemMessage(Component.literal("你手上的东西变了，没有送出。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, "你手上的东西变了，没有送出。");
             return;
         }
         if (!cooldownOk(player)) {
-            player.sendSystemMessage(Component.literal("赠送太频繁，请稍候。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, "赠送太频繁，请稍候。");
             return;
         }
         int n = captured.getCount();
@@ -567,6 +630,7 @@ public final class MenuFlow {
                 .append(Component.literal(" 送给了 ").withStyle(ChatFormatting.WHITE))
                 .append(Component.literal("⌜" + target.getScoreboardName() + "⌟")
                         .withStyle(ChatFormatting.GOLD)), false);
+        playSuccess(player);
     }
 
     /** 成功播报：「玩家 已传送到 目标」（名字 Aqua，中间那句话 Yellow）。 */
@@ -580,16 +644,14 @@ public final class MenuFlow {
     /** 传送失败：退冷却（没传成不罚玩家等），如实告知。 */
     private void teleportFailed(ServerPlayer player) {
         lastAction.remove(player.getUUID());
-        player.sendSystemMessage(Component.literal("传送没有成功（目标位置加载不出来，或被传送规则拦下）。")
-                .withStyle(ChatFormatting.RED));
+        sendFail(player, "传送没有成功（目标位置加载不出来，或被传送规则拦下）。");
     }
 
     /** 传送到某玩家（按名字重查；查不到 = 已下线，顺手重开当前页）。 */
     private void teleportToPlayerByName(ServerPlayer player, String targetName, int page) {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null) {
-            player.sendSystemMessage(Component.literal(targetName + " 已不在线。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, targetName + " 已不在线。");
             sendPlayerMenu(player, page, false);   // 名单变了，顺手重开一页
             return;
         }
@@ -597,14 +659,14 @@ public final class MenuFlow {
             return;
         }
         if (!cooldownOk(player)) {
-            player.sendSystemMessage(Component.literal("传送太频繁，请稍候。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, "传送太频繁，请稍候。");
             return;
         }
         var ok = player.teleportTo(target.level(), target.getX(), target.getY(),
                 target.getZ(), java.util.Set.of(), target.getYRot(), target.getXRot(), true);
         if (ok) {
             announceTeleport(player, targetName);
+            playSuccess(player);
         } else {
             teleportFailed(player);
         }
@@ -614,20 +676,17 @@ public final class MenuFlow {
     private void teleportToDeath(ServerPlayer player) {
         var locOpt = player.getLastDeathLocation();
         if (locOpt.isEmpty()) {
-            player.sendSystemMessage(Component.literal("没有死亡点记录。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, "没有死亡点记录。");
             return;
         }
         GlobalPos pos = locOpt.get();
         var level = server.getLevel(pos.dimension());
         if (level == null) {
-            player.sendSystemMessage(Component.literal("死亡点所在世界已不可用。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, "死亡点所在世界已不可用。");
             return;
         }
         if (!cooldownOk(player)) {
-            player.sendSystemMessage(Component.literal("传送太频繁，请稍候。")
-                    .withStyle(ChatFormatting.RED));
+            sendFail(player, "传送太频繁，请稍候。");
             return;
         }
         var bp = pos.pos();
@@ -638,8 +697,60 @@ public final class MenuFlow {
             server.getPlayerList().broadcastSystemMessage(Component.literal("")
                     .append(styled(player.getScoreboardName(), 0x55FFFF, false))
                     .append(styled(" 已传送到死亡点", 0xFFFF55, false)), false);
+            playSuccess(player);
         } else {
             teleportFailed(player);
+        }
+    }
+
+    /**
+     * 打开自己的末影箱（2026-12-28）：和原版末影箱方块开的是同一个界面（{@code ChestMenu.threeRows}，
+     * 标题也是原版那句），里面就是这个玩家的末影箱。没有冷却、不花好感、不看权限 —— 他自己的东西。
+     * openMenu 回空（客户端已经不在了之类）就是没打开，如实说一句。
+     */
+    private void openEnderChest(ServerPlayer player) {
+        var chest = player.getEnderChestInventory();
+        var opened = player.openMenu(new SimpleMenuProvider(
+                (id, inventory, p) -> ChestMenu.threeRows(id, inventory, chest),
+                Component.translatable("container.enderchest")));
+        if (opened.isPresent()) {
+            playSuccess(player);
+        } else {
+            sendFail(player, "末影箱没能打开，请稍后再试。");
+        }
+    }
+
+    /** 没办成的提示：一句话（红色）+ 失败音。取消赠送、隐藏 / 公开好感这类中性操作不走这里。 */
+    private void sendFail(ServerPlayer player, String text) {
+        sendFail(player, Component.literal(text).withStyle(ChatFormatting.RED));
+    }
+
+    /** 同上，颜色由调用方定（「你手上没有东西」原来是灰色，照旧）。 */
+    private void sendFail(ServerPlayer player, Component line) {
+        playFail(player);
+        player.sendSystemMessage(line);
+    }
+
+    /** 点按钮 / 办成了 / 没办成的音效（配置里填空的不响）。点按钮的那一声在 ActionFlow.onClick 里放。 */
+    void playClick(ServerPlayer player) {
+        playSound(player, cfg.clickSound);
+    }
+
+    void playSuccess(ServerPlayer player) {
+        playSound(player, cfg.successSound);
+    }
+
+    void playFail(ServerPlayer player) {
+        playSound(player, cfg.failSound);
+    }
+
+    private static void playSound(ServerPlayer player, SoundEvent sound) {
+        if (sound != null) {
+            // 只发给这一个玩家（原版 /playsound 指定单人时的写法）。不能用 Player.playSound：
+            // 那个是放给周围所有人的，自己反而听不到（它把自己当成了「排除对象」）
+            player.connection.send(new ClientboundSoundPacket(BuiltInRegistries.SOUND_EVENT.wrapAsHolder(sound),
+                    SoundSource.PLAYERS, player.getX(), player.getY(), player.getZ(), 1.0f, 1.0f,
+                    player.getRandom().nextLong()));
         }
     }
 

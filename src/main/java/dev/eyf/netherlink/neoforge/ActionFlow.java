@@ -116,12 +116,21 @@ public final class ActionFlow {
 
     private final Map<String, DialogAction> dialogActions = new ConcurrentHashMap<>();
 
+    /** 本地菜单的按钮被点了一下（key 有效、还在寿命内）：主类接上 MenuFlow 的点击音；没接就不响。 */
+    private java.util.function.Consumer<ServerPlayer> menuClickSound = p -> {
+    };
+
     private final MinecraftServer server;
     private final ItemTool items;
 
     ActionFlow(MinecraftServer server, ItemTool items) {
         this.server = server;
         this.items = items;
+    }
+
+    /** 接上本地菜单的点击音（MenuFlow 的 playClick）。菜单和队伍菜单的按钮都走 CLICK_MENU，所以在这里放。 */
+    void setMenuClickSound(java.util.function.Consumer<ServerPlayer> sound) {
+        this.menuClickSound = sound;
     }
 
     // ------------------------------------------------------------------
@@ -159,6 +168,7 @@ public final class ActionFlow {
             MenuAction act = menuActions.remove(key);
             // 过了寿命的按钮点了也不算（只是还没被清理扫到）；Paper 端的回调到点同样失效
             if (act != null && System.currentTimeMillis() - act.createdAt() <= MENU_ACTION_LIFETIME_MS) {
+                menuClickSound.accept(player);      // 点了就响一声；办没办成另外响（MenuFlow.sendFail / playSuccess）
                 act.action().run();
             }
             return true;
