@@ -36,17 +36,16 @@ import net.minecraft.network.chat.TextColor;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
-import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
 /**
@@ -308,7 +307,7 @@ public final class MenuFlow {
                 // 整活：天上掉铁砧。默认关着，想要的服务器自己打开
                 player.sendSystemMessage(Component.literal(" ")
                         .append(menuButton(cfg.itemAnvil, 0xAAAAAA,
-                                Component.literal("天上掉个铁砧下来，注意查收（会砸到人）"), () -> dropAnvil(player))));
+                                Component.literal("天上掉个铁砧下来，注意查收"), () -> dropAnvil(player))));
             }
             sendKarmaLine(player);
         } catch (Exception e) {
@@ -746,9 +745,10 @@ public final class MenuFlow {
     }
 
     /**
-     * 整活：领一个「免费」铁砧 —— 从头顶上方 {@value #ANVIL_HEIGHT} 格掉下来（原版的下落方块，落到地上就是一个真的
-     * 铁砧，砸到人按原版规则扣血）。头顶那一段有一格挡着就「投递不可达」；冷却单独记（{@code menu-anvil-cooldown}），
-     * 成功那一刻才起算，退服不清。顺手给 1.5 秒缓慢 III（不显示粒子与图标），这段时间正好罩住铁砧落下来。
+     * 整活：领一个「免费」铁砧 —— 在头顶上方 {@value #ANVIL_HEIGHT} 格放一个铁砧方块，原版的重力会自己让它掉下来
+     * （落到地上就是一个真的铁砧）。头顶那一段有一格挡着、或者落点高出世界顶，就「投递不可达」；冷却单独记
+     * （{@code menu-anvil-cooldown}），成功那一刻才起算，退服不清。顺手给 1.5 秒缓慢 IV（不显示粒子与图标），
+     * 这段时间正好罩住铁砧落下来。
      */
     private void dropAnvil(ServerPlayer player) {
         long wait = anvilCooldownLeft(player);
@@ -761,11 +761,12 @@ public final class MenuFlow {
                 sendFail(player, "投递服务不可达，请移动至开阔地带尝试。");
                 return;
             }
-            // 落点：头顶上方第 ANVIL_HEIGHT 格（fall() 自己按格子居中）。fall 里已经把实体加进世界了
+            // 落点：头顶上方第 ANVIL_HEIGHT 格。放的是真的铁砧方块（flags 3 = 通知邻居 + 同步客户端），
+            // 原版 FallingBlock.onPlace 会自己排一个计划刻让它掉下来，不用自己拼下落方块的 NBT
             BlockPos base = player.blockPosition();
             BlockPos top = new BlockPos(base.getX(), base.getY() + ANVIL_HEIGHT, base.getZ());
-            FallingBlockEntity.fall((ServerLevel) player.level(), top, Blocks.ANVIL.defaultBlockState());
-            player.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, ANVIL_SLOW_TICKS, 2, false, false, false));
+            player.level().setBlock(top, Blocks.ANVIL.defaultBlockState(), Block.UPDATE_ALL);
+            player.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, ANVIL_SLOW_TICKS, 3, false, false, false));
             lastAnvil.put(player.getUUID(), System.currentTimeMillis());
             player.sendSystemMessage(Component.literal("铁砧领取成功，注意查收。").withStyle(ChatFormatting.GREEN));
             playSuccess(player);
@@ -775,9 +776,12 @@ public final class MenuFlow {
         }
     }
 
-    /** 头顶上方 {@value #ANVIL_HEIGHT} 格是不是都能穿过去（空气、水、岩浆……）；世界顶上再往上没有方块，算通过。 */
+    /** 头顶上方 {@value #ANVIL_HEIGHT} 格是不是都能穿过去（空气、水、岩浆……），并且落点那一格得在世界顶之内。 */
     private static boolean skyIsClear(ServerPlayer player) {
         BlockPos base = player.blockPosition();
+        if (player.level().isOutsideBuildHeight(base.above(ANVIL_HEIGHT))) {
+            return false;    // 落点在世界顶之外，方块放不上去
+        }
         for (int i = 1; i <= ANVIL_HEIGHT; i++) {    // 头那一格往上，连落点一共 ANVIL_HEIGHT 格
             BlockPos pos = base.above(i);
             if (!player.level().getBlockState(pos).getCollisionShape(player.level(), pos).isEmpty()) {

@@ -239,7 +239,7 @@ public final class NetherLinkConfig {
             o.addProperty("menu-sound-click", DEFAULT_MENU_SOUND_CLICK);
             o.addProperty("menu-sound-success", DEFAULT_MENU_SOUND_SUCCESS);
             o.addProperty("menu-sound-fail", DEFAULT_MENU_SOUND_FAIL);
-            o.addProperty("_comment_anvil", "领取免费铁砧（整活）：menu-anvil-enable 打开后主菜单多一项，点了天上掉铁砧（会砸到人）");
+            o.addProperty("_comment_anvil", "领取免费铁砧（整活）：menu-anvil-enable 打开后主菜单多一项，点了天上掉铁砧");
             o.addProperty("menu-item-anvil", DEFAULT_MENU_ITEM_ANVIL);
             o.addProperty("menu-anvil-enable", DEFAULT_MENU_ANVIL_ENABLE);
             o.addProperty("_comment_anvil_cooldown", "menu-anvil-cooldown 是冷却秒数，0 = 无冷却");
