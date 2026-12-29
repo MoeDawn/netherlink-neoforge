@@ -52,6 +52,10 @@ public final class NetherLinkConfig {
     public static final String DEFAULT_MENU_SOUND_CLICK = "minecraft:ui.button.click";
     public static final String DEFAULT_MENU_SOUND_SUCCESS = "minecraft:entity.experience_orb.pickup";
     public static final String DEFAULT_MENU_SOUND_FAIL = "minecraft:block.vault.reject_rewarded_player";
+    // ---- 领取免费铁砧（整活，默认关；与 Paper 端 config.yml 的同名键逐字对齐）----
+    public static final String DEFAULT_MENU_ITEM_ANVIL = "领取免费铁砧";
+    public static final boolean DEFAULT_MENU_ANVIL_ENABLE = false;
+    public static final long DEFAULT_MENU_ANVIL_COOLDOWN = 120L;
     // ---- 组队（与 Paper 端 config.yml 的 team-* 键逐字对齐；兜底值与 TeamData 里的相同）----
     public static final String DEFAULT_MENU_ITEM_TEAM = "组队";
     public static final boolean DEFAULT_TEAM_ENABLE = true;
@@ -84,6 +88,9 @@ public final class NetherLinkConfig {
     public final String menuSoundClick;
     public final String menuSoundSuccess;
     public final String menuSoundFail;
+    public final String menuItemAnvil;
+    public final boolean menuAnvilEnable;
+    public final long menuAnvilCooldown;
     public final String menuItemTeam;
     public final boolean teamEnable;
     public final int teamMaxSize;
@@ -100,6 +107,7 @@ public final class NetherLinkConfig {
                              long menuCooldownSec, int menuPlayerPageSize,
                              String menuItemEnderChest, boolean menuEnderChestEnable,
                              String menuSoundClick, String menuSoundSuccess, String menuSoundFail,
+                             String menuItemAnvil, boolean menuAnvilEnable, long menuAnvilCooldown,
                              String menuItemTeam, boolean teamEnable, int teamMaxSize, int teamMaxTeams,
                              boolean teamPvpDefault, boolean teamNameColor, String teamDefaultName) {
         this.host = host;
@@ -123,6 +131,9 @@ public final class NetherLinkConfig {
         this.menuSoundClick = menuSoundClick;
         this.menuSoundSuccess = menuSoundSuccess;
         this.menuSoundFail = menuSoundFail;
+        this.menuItemAnvil = menuItemAnvil;
+        this.menuAnvilEnable = menuAnvilEnable;
+        this.menuAnvilCooldown = menuAnvilCooldown;
         this.menuItemTeam = menuItemTeam;
         this.teamEnable = teamEnable;
         this.teamMaxSize = teamMaxSize;
@@ -179,6 +190,9 @@ public final class NetherLinkConfig {
                 sound(json, "menu-sound-click", DEFAULT_MENU_SOUND_CLICK),
                 sound(json, "menu-sound-success", DEFAULT_MENU_SOUND_SUCCESS),
                 sound(json, "menu-sound-fail", DEFAULT_MENU_SOUND_FAIL),
+                str(json, "menu-item-anvil", DEFAULT_MENU_ITEM_ANVIL),
+                bool(json, "menu-anvil-enable", DEFAULT_MENU_ANVIL_ENABLE),
+                num(json, "menu-anvil-cooldown", (int) DEFAULT_MENU_ANVIL_COOLDOWN),
                 str(json, "menu-item-team", DEFAULT_MENU_ITEM_TEAM),
                 bool(json, "team-enable", DEFAULT_TEAM_ENABLE),
                 num(json, "team-max-size", DEFAULT_TEAM_MAX_SIZE),
@@ -202,7 +216,7 @@ public final class NetherLinkConfig {
             o.addProperty("url", DEFAULT_URL);
             o.addProperty("_comment_token", "必须与 AstrBot 侧的 auth_token 一致");
             o.addProperty("token", DEFAULT_TOKEN);
-            o.addProperty("_comment_server_name", "本服的标识，多台服时每台要不一样（显示名不在这里改）");
+            o.addProperty("_comment_server_name", "上报名：只用来区分服务器，每台服要不一样，不是显示名。群里的名字、AstrBot 配置里要填的服务器名，都是 AstrBot 侧 ws_ports 里的显示名");
             o.addProperty("server-name", DEFAULT_SERVER_NAME);
             o.addProperty("_comment_wake_prefixes", "游戏内唤醒词，逗号分隔");
             o.addProperty("wake-prefixes", DEFAULT_WAKE_PREFIXES);
@@ -225,6 +239,11 @@ public final class NetherLinkConfig {
             o.addProperty("menu-sound-click", DEFAULT_MENU_SOUND_CLICK);
             o.addProperty("menu-sound-success", DEFAULT_MENU_SOUND_SUCCESS);
             o.addProperty("menu-sound-fail", DEFAULT_MENU_SOUND_FAIL);
+            o.addProperty("_comment_anvil", "领取免费铁砧（整活）：menu-anvil-enable 打开后主菜单多一项，点了天上掉铁砧（会砸到人）");
+            o.addProperty("menu-item-anvil", DEFAULT_MENU_ITEM_ANVIL);
+            o.addProperty("menu-anvil-enable", DEFAULT_MENU_ANVIL_ENABLE);
+            o.addProperty("_comment_anvil_cooldown", "menu-anvil-cooldown 是冷却秒数，0 = 无冷却");
+            o.addProperty("menu-anvil-cooldown", DEFAULT_MENU_ANVIL_COOLDOWN);
             o.addProperty("_comment_team", "组队（本地菜单，不经 AstrBot）。team-max-size 每队人数上限，team-max-teams 全服队伍数上限");
             o.addProperty("menu-item-team", DEFAULT_MENU_ITEM_TEAM);
             o.addProperty("team-enable", DEFAULT_TEAM_ENABLE);

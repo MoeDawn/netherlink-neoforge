@@ -681,6 +681,9 @@ public class NetherLinkNeoForge {
         m.playerPageSize = cfg.menuPlayerPageSize;
         if (!cfg.menuItemEnderChest.isEmpty()) m.itemEnderChest = cfg.menuItemEnderChest;
         m.enderChestEnable = cfg.menuEnderChestEnable;
+        if (!cfg.menuItemAnvil.isEmpty()) m.itemAnvil = cfg.menuItemAnvil;
+        m.anvilEnable = cfg.menuAnvilEnable;
+        m.anvilCooldownSec = Math.max(0L, cfg.menuAnvilCooldown);
         // 三个音效：空 = 不响，认不出的用默认值（与 Paper 端同一口径）
         menuFlow.applySounds(cfg.menuSoundClick, cfg.menuSoundSuccess, cfg.menuSoundFail);
     }
