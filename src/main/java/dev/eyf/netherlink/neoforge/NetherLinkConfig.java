@@ -56,6 +56,15 @@ public final class NetherLinkConfig {
     public static final String DEFAULT_MENU_ITEM_ANVIL = "领取免费铁砧";
     public static final boolean DEFAULT_MENU_ANVIL_ENABLE = false;
     public static final long DEFAULT_MENU_ANVIL_COOLDOWN = 120L;
+    // ---- 传送到重生点、「功能与福利」与免费福利（与 Paper 端 config.yml 的同名键逐字对齐）----
+    public static final String DEFAULT_MENU_ITEM_TP_RESPAWN = "传送到重生点";
+    public static final String DEFAULT_MENU_ITEM_WELFARE = "功能与福利";
+    public static final boolean DEFAULT_MENU_FOOD_ENABLE = false;
+    public static final long DEFAULT_MENU_FOOD_COOLDOWN = 120L;
+    public static final boolean DEFAULT_MENU_BOW_ENABLE = false;
+    public static final long DEFAULT_MENU_BOW_COOLDOWN = 120L;
+    public static final boolean DEFAULT_MENU_ARROW_ENABLE = false;
+    public static final long DEFAULT_MENU_ARROW_COOLDOWN = 120L;
     // ---- 组队（与 Paper 端 config.yml 的 team-* 键逐字对齐；兜底值与 TeamData 里的相同）----
     public static final String DEFAULT_MENU_ITEM_TEAM = "组队";
     public static final boolean DEFAULT_TEAM_ENABLE = true;
@@ -78,6 +87,7 @@ public final class NetherLinkConfig {
     public final String menuTitle;
     public final String menuItemTeleportPlayer;
     public final String menuItemTeleportDeath;
+    public final String menuItemTeleportRespawn;
     public final String menuItemShowItem;
     public final String menuItemGift;
     public final boolean menuGiftEnable;
@@ -91,6 +101,13 @@ public final class NetherLinkConfig {
     public final String menuItemAnvil;
     public final boolean menuAnvilEnable;
     public final long menuAnvilCooldown;
+    public final String menuItemWelfare;
+    public final boolean menuFoodEnable;
+    public final long menuFoodCooldown;
+    public final boolean menuBowEnable;
+    public final long menuBowCooldown;
+    public final boolean menuArrowEnable;
+    public final long menuArrowCooldown;
     public final String menuItemTeam;
     public final boolean teamEnable;
     public final int teamMaxSize;
@@ -102,12 +119,15 @@ public final class NetherLinkConfig {
     private NetherLinkConfig(String host, int port, String url, String token, String serverName,
                              String wakePrefixesRaw, boolean menuEnable, String menuTriggersRaw,
                              String menuTitle, String menuItemTeleportPlayer,
-                             String menuItemTeleportDeath, String menuItemShowItem,
+                             String menuItemTeleportDeath, String menuItemTeleportRespawn,
+                             String menuItemShowItem,
                              String menuItemGift, boolean menuGiftEnable,
                              long menuCooldownSec, int menuPlayerPageSize,
                              String menuItemEnderChest, boolean menuEnderChestEnable,
                              String menuSoundClick, String menuSoundSuccess, String menuSoundFail,
                              String menuItemAnvil, boolean menuAnvilEnable, long menuAnvilCooldown,
+                             String menuItemWelfare, boolean menuFoodEnable, long menuFoodCooldown,
+                             boolean menuBowEnable, long menuBowCooldown, boolean menuArrowEnable, long menuArrowCooldown,
                              String menuItemTeam, boolean teamEnable, int teamMaxSize, int teamMaxTeams,
                              boolean teamPvpDefault, boolean teamNameColor, String teamDefaultName) {
         this.host = host;
@@ -121,6 +141,7 @@ public final class NetherLinkConfig {
         this.menuTitle = menuTitle;
         this.menuItemTeleportPlayer = menuItemTeleportPlayer;
         this.menuItemTeleportDeath = menuItemTeleportDeath;
+        this.menuItemTeleportRespawn = menuItemTeleportRespawn;
         this.menuItemShowItem = menuItemShowItem;
         this.menuItemGift = menuItemGift;
         this.menuGiftEnable = menuGiftEnable;
@@ -134,6 +155,13 @@ public final class NetherLinkConfig {
         this.menuItemAnvil = menuItemAnvil;
         this.menuAnvilEnable = menuAnvilEnable;
         this.menuAnvilCooldown = menuAnvilCooldown;
+        this.menuItemWelfare = menuItemWelfare;
+        this.menuFoodEnable = menuFoodEnable;
+        this.menuFoodCooldown = menuFoodCooldown;
+        this.menuBowEnable = menuBowEnable;
+        this.menuBowCooldown = menuBowCooldown;
+        this.menuArrowEnable = menuArrowEnable;
+        this.menuArrowCooldown = menuArrowCooldown;
         this.menuItemTeam = menuItemTeam;
         this.teamEnable = teamEnable;
         this.teamMaxSize = teamMaxSize;
@@ -180,6 +208,7 @@ public final class NetherLinkConfig {
                 str(json, "menu-title", DEFAULT_MENU_TITLE),
                 str(json, "menu-item-teleport-player", DEFAULT_MENU_ITEM_TP_PLAYER),
                 str(json, "menu-item-teleport-death", DEFAULT_MENU_ITEM_TP_DEATH),
+                str(json, "menu-item-teleport-respawn", DEFAULT_MENU_ITEM_TP_RESPAWN),
                 str(json, "menu-item-show-item", DEFAULT_MENU_ITEM_SHOW),
                 str(json, "menu-item-gift", DEFAULT_MENU_ITEM_GIFT),
                 bool(json, "menu-gift-enable", DEFAULT_MENU_GIFT_ENABLE),
@@ -193,6 +222,13 @@ public final class NetherLinkConfig {
                 str(json, "menu-item-anvil", DEFAULT_MENU_ITEM_ANVIL),
                 bool(json, "menu-anvil-enable", DEFAULT_MENU_ANVIL_ENABLE),
                 num(json, "menu-anvil-cooldown", (int) DEFAULT_MENU_ANVIL_COOLDOWN),
+                str(json, "menu-item-welfare", DEFAULT_MENU_ITEM_WELFARE),
+                bool(json, "menu-food-enable", DEFAULT_MENU_FOOD_ENABLE),
+                num(json, "menu-food-cooldown", (int) DEFAULT_MENU_FOOD_COOLDOWN),
+                bool(json, "menu-bow-enable", DEFAULT_MENU_BOW_ENABLE),
+                num(json, "menu-bow-cooldown", (int) DEFAULT_MENU_BOW_COOLDOWN),
+                bool(json, "menu-arrow-enable", DEFAULT_MENU_ARROW_ENABLE),
+                num(json, "menu-arrow-cooldown", (int) DEFAULT_MENU_ARROW_COOLDOWN),
                 str(json, "menu-item-team", DEFAULT_MENU_ITEM_TEAM),
                 bool(json, "team-enable", DEFAULT_TEAM_ENABLE),
                 num(json, "team-max-size", DEFAULT_TEAM_MAX_SIZE),
@@ -226,6 +262,7 @@ public final class NetherLinkConfig {
             o.addProperty("menu-title", DEFAULT_MENU_TITLE);
             o.addProperty("menu-item-teleport-player", DEFAULT_MENU_ITEM_TP_PLAYER);
             o.addProperty("menu-item-teleport-death", DEFAULT_MENU_ITEM_TP_DEATH);
+            o.addProperty("menu-item-teleport-respawn", DEFAULT_MENU_ITEM_TP_RESPAWN);
             o.addProperty("menu-item-show-item", DEFAULT_MENU_ITEM_SHOW);
             o.addProperty("menu-item-gift", DEFAULT_MENU_ITEM_GIFT);
             o.addProperty("menu-gift-enable", DEFAULT_MENU_GIFT_ENABLE);
@@ -235,15 +272,24 @@ public final class NetherLinkConfig {
             o.addProperty("_comment_ender_chest", "主菜单「末影箱」那一项：menu-item-ender-chest 是名字，menu-ender-chest-enable 关掉就不显示");
             o.addProperty("menu-item-ender-chest", DEFAULT_MENU_ITEM_ENDER_CHEST);
             o.addProperty("menu-ender-chest-enable", DEFAULT_MENU_ENDER_CHEST_ENABLE);
+            o.addProperty("_comment_welfare", "menu-item-welfare 是主菜单「功能与福利」入口的名字：末影箱、展示、赠送都在那一页");
+            o.addProperty("menu-item-welfare", DEFAULT_MENU_ITEM_WELFARE);
             o.addProperty("_comment_sounds", "三个音效：点按钮 / 办成了 / 没办成。填声音 ID 或 Paper 那种大写名，填空 = 不响");
             o.addProperty("menu-sound-click", DEFAULT_MENU_SOUND_CLICK);
             o.addProperty("menu-sound-success", DEFAULT_MENU_SOUND_SUCCESS);
             o.addProperty("menu-sound-fail", DEFAULT_MENU_SOUND_FAIL);
-            o.addProperty("_comment_anvil", "领取免费铁砧（整活）：menu-anvil-enable 打开后主菜单多一项，点了天上掉铁砧");
+            o.addProperty("_comment_anvil", "领取免费铁砧（整活）：menu-anvil-enable 打开后「功能与福利」里多一项");
             o.addProperty("menu-item-anvil", DEFAULT_MENU_ITEM_ANVIL);
             o.addProperty("menu-anvil-enable", DEFAULT_MENU_ANVIL_ENABLE);
             o.addProperty("_comment_anvil_cooldown", "menu-anvil-cooldown 是冷却秒数，0 = 无冷却");
             o.addProperty("menu-anvil-cooldown", DEFAULT_MENU_ANVIL_COOLDOWN);
+            o.addProperty("_comment_welfare_items", "免费福利，默认关；打开后「功能与福利」里多一项。menu-*-cooldown 是冷却秒数，0 = 无冷却");
+            o.addProperty("menu-food-enable", DEFAULT_MENU_FOOD_ENABLE);
+            o.addProperty("menu-food-cooldown", DEFAULT_MENU_FOOD_COOLDOWN);
+            o.addProperty("menu-bow-enable", DEFAULT_MENU_BOW_ENABLE);
+            o.addProperty("menu-bow-cooldown", DEFAULT_MENU_BOW_COOLDOWN);
+            o.addProperty("menu-arrow-enable", DEFAULT_MENU_ARROW_ENABLE);
+            o.addProperty("menu-arrow-cooldown", DEFAULT_MENU_ARROW_COOLDOWN);
             o.addProperty("_comment_team", "组队（本地菜单，不经 AstrBot）。team-max-size 每队人数上限，team-max-teams 全服队伍数上限");
             o.addProperty("menu-item-team", DEFAULT_MENU_ITEM_TEAM);
             o.addProperty("team-enable", DEFAULT_TEAM_ENABLE);

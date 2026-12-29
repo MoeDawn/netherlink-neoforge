@@ -147,6 +147,7 @@ public class NetherLinkNeoForge {
         actionFlow.setResultSounds(menuFlow::playSuccess, menuFlow::playFail);   // AstrBot 确认卡的结果音
         if (teamFlow.enabled()) {
             menuFlow.setTeamOpener(teamFlow::openTeamMenu);   // 功能关着就不显示「组队」按钮
+            menuFlow.setTeamProbe(teamFlow::hasTeam);         // 有队伍的人，主菜单那颗按钮叫「我的队伍」
         }
 
         // 地址怎么定在 WsAddress 里（三端逐字相同）：url 优先，没填才按 host / port 拼。
@@ -673,6 +674,7 @@ public class NetherLinkNeoForge {
         if (!cfg.menuTitle.isEmpty()) m.title = cfg.menuTitle;
         if (!cfg.menuItemTeleportPlayer.isEmpty()) m.itemTeleportPlayer = cfg.menuItemTeleportPlayer;
         if (!cfg.menuItemTeleportDeath.isEmpty()) m.itemTeleportDeath = cfg.menuItemTeleportDeath;
+        if (!cfg.menuItemTeleportRespawn.isEmpty()) m.itemTeleportRespawn = cfg.menuItemTeleportRespawn;
         if (!cfg.menuItemShowItem.isEmpty()) m.itemShowItem = cfg.menuItemShowItem;
         m.giftEnable = cfg.menuGiftEnable;
         if (!cfg.menuItemGift.isEmpty()) m.itemGift = cfg.menuItemGift;
@@ -684,6 +686,13 @@ public class NetherLinkNeoForge {
         if (!cfg.menuItemAnvil.isEmpty()) m.itemAnvil = cfg.menuItemAnvil;
         m.anvilEnable = cfg.menuAnvilEnable;
         m.anvilCooldownSec = Math.max(0L, cfg.menuAnvilCooldown);
+        if (!cfg.menuItemWelfare.isEmpty()) m.itemWelfare = cfg.menuItemWelfare;
+        m.foodEnable = cfg.menuFoodEnable;
+        m.foodCooldownSec = Math.max(0L, cfg.menuFoodCooldown);
+        m.bowEnable = cfg.menuBowEnable;
+        m.bowCooldownSec = Math.max(0L, cfg.menuBowCooldown);
+        m.arrowEnable = cfg.menuArrowEnable;
+        m.arrowCooldownSec = Math.max(0L, cfg.menuArrowCooldown);
         // 三个音效：空 = 不响，认不出的用默认值（与 Paper 端同一口径）
         menuFlow.applySounds(cfg.menuSoundClick, cfg.menuSoundSuccess, cfg.menuSoundFail);
     }
