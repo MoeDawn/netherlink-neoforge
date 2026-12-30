@@ -408,7 +408,7 @@ public final class TeamFlow {
         after(player, data.leave(player.getUUID()));
     }
 
-    /** 解散队伍：先弹确认。 */
+    /** 解散队伍：先弹确认；「返回」回队伍面板（ESC 同）。 */
     private void askDisband(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
@@ -419,7 +419,7 @@ public final class TeamFlow {
                 Component.literal(TeamData.Text.H_YES), () -> after(player, data.disband(player.getUUID()), null));
         player.openDialog(Holder.direct(dialogs.dialogConfirm(styled(TeamData.Text.DISBAND, 0xFF5555, true),
                 List.of(new PlainMessage(gray(TeamData.Text.confirmDisband(t.name)), PlainMessage.DEFAULT_WIDTH)),
-                yes, cancelTo(this::showPanel))));
+                yes, dialogs.dialogBack(TeamData.Text.H_CANCEL, () -> showPanel(player)))));
     }
 
     /** 成员管理（队长和管理员）：其他成员每人一个按钮，点开进那一页「成员操作」。 */
@@ -485,7 +485,7 @@ public final class TeamFlow {
                 dialogs.dialogBack(TeamData.Text.H_BACK_MEMBERS, () -> showMembers(player)))));
     }
 
-    /** 移出成员 / 转让队长：先弹确认（confirmation）；「取消」回成员管理并说一句「已取消。」。 */
+    /** 移出成员 / 转让队长：先弹确认；「返回」回成员管理（ESC 同）。 */
     private void askKickOrTransfer(ServerPlayer player, TeamData.Picker kind, UUID target) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
@@ -502,15 +502,7 @@ public final class TeamFlow {
                 styled(TeamData.Text.pickerTitle(kind), kick ? 0xFF5555 : 0xFFFF55, true),
                 List.of(new PlainMessage(gray(kick ? TeamData.Text.confirmKick(name) : TeamData.Text.confirmTransfer(name)),
                         PlainMessage.DEFAULT_WIDTH)),
-                yes, cancelTo(this::showMembers))));
-    }
-
-    /** 确认页的「取消」：什么都不变，说一句，回上一页（回调里拿得到点的人）。 */
-    private ActionButton cancelTo(Consumer<ServerPlayer> back) {
-        return dialogs.dialogButtonFor(TeamData.Text.CANCEL, 0xAAAAAA, Component.literal(TeamData.Text.H_CANCEL), p -> {
-            p.sendSystemMessage(gray(TeamData.Text.CANCELLED));
-            back.accept(p);
-        });
+                yes, dialogs.dialogBack(TeamData.Text.H_CANCEL, () -> showMembers(player)))));
     }
 
     /**
@@ -616,7 +608,8 @@ public final class TeamFlow {
     // ------------------------------------------------------------------
 
     /**
-     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 十六个颜色按钮（4×4）+ 取消。点哪个颜色就用输入框里的名字建队。
+     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 十六个颜色按钮（4×4）+ 退出，底部「返回」回队伍列表。
+     * 点哪个颜色就用输入框里的名字建队。
      * 按钮动作用 CustomAll：客户端点的时候把输入框的值打包，经 {@code netherlink:dialog} 回来。
      */
     private void showCreateDialog(ServerPlayer player) {
@@ -625,10 +618,11 @@ public final class TeamFlow {
             actions.add(colorButton(color, (p, tag) ->
                     onCreate(p, color.key, tag.getStringOr(TeamData.Text.DIALOG_NAME_KEY, ""))));
         }
-        showDialog(player, TeamData.Text.CREATE, TeamData.Text.D_CREATE_BODY, cfg.defaultName, actions);
+        showDialog(player, TeamData.Text.CREATE, TeamData.Text.D_CREATE_BODY, cfg.defaultName, actions,
+                dialogs.dialogBack(TeamData.Text.H_BACK_LIST, () -> showTeamList(player, 1)));
     }
 
-    /** 「改队伍名字」对话框：输入框预填现在的名字，[ 确定 ] 生效。 */
+    /** 「改队伍名字」对话框：输入框预填现在的名字，[ 确定 ] 生效；底部「返回」回队伍设置。 */
     private void showRenameDialog(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
@@ -638,10 +632,11 @@ public final class TeamFlow {
         String key = actions.registerDialogAction((p, tag) ->
                 onRename(p, tag.getStringOr(TeamData.Text.DIALOG_NAME_KEY, "")));
         showDialog(player, TeamData.Text.RENAME, TeamData.Text.D_RENAME_BODY, t.name,
-                List.of(dialogButton(TeamData.Text.CONFIRM, 0x55FF55, key)));
+                List.of(dialogButton(TeamData.Text.CONFIRM, 0x55FF55, key)),
+                dialogs.dialogBack(TeamData.Text.H_BACK_PANEL, () -> showSettings(player)));
     }
 
-    /** 「改队伍颜色」对话框：十六个颜色按钮（4×4）+ 取消，没有输入框。 */
+    /** 「改队伍颜色」对话框：十六个颜色按钮（4×4）+ 退出，没有输入框；底部「返回」回队伍设置。 */
     private void showRecolorDialog(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
@@ -653,7 +648,8 @@ public final class TeamFlow {
             actions.add(colorButton(color, (p, tag) -> onRecolor(p, color.key)));
         }
         Dialog d = new MultiActionDialog(common(TeamData.Text.RECOLOR, TeamData.Text.D_RECOLOR_BODY, List.of()),
-                actions, Optional.of(cancelButton()), TeamData.DIALOG_COLUMNS);
+                MenuFlow.withExit(actions),
+                Optional.of(dialogs.dialogBack(TeamData.Text.H_BACK_PANEL, () -> showSettings(player))), TeamData.DIALOG_COLUMNS);
         player.openDialog(Holder.direct(d));
     }
 
@@ -680,11 +676,11 @@ public final class TeamFlow {
                 Optional.of(new CustomAll(ActionFlow.CLICK_DIALOG, Optional.of(additions))));
     }
 
-    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮四列 + 取消。 */
+    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮四列 + 退出，底部「返回」回上一页。 */
     private void showDialog(ServerPlayer player, String title, String body, String initial,
-                            List<ActionButton> actions) {
-        Dialog d = new MultiActionDialog(common(title, body, List.of(nameInput(initial))), actions,
-                Optional.of(cancelButton()), TeamData.DIALOG_COLUMNS);
+                            List<ActionButton> actions, ActionButton back) {
+        Dialog d = new MultiActionDialog(common(title, body, List.of(nameInput(initial))), MenuFlow.withExit(actions),
+                Optional.of(back), TeamData.DIALOG_COLUMNS);
         player.openDialog(Holder.direct(d));
     }
 
@@ -696,12 +692,6 @@ public final class TeamFlow {
     private static Input nameInput(String initial) {
         return new Input(TeamData.Text.DIALOG_NAME_KEY, new TextInput(PlainMessage.DEFAULT_WIDTH,
                 Component.literal(TeamData.Text.DIALOG_NAME_LABEL), true, initial, TeamData.NAME_MAX, Optional.empty()));
-    }
-
-    /** 底部那个「取消」：不带动作，点了只关对话框。 */
-    private static ActionButton cancelButton() {
-        return new ActionButton(new CommonButtonData(Component.literal(TeamData.Text.CANCEL), Optional.empty(),
-                CommonButtonData.DEFAULT_WIDTH), Optional.empty());
     }
 
     private void onCreate(ServerPlayer p, String colorKey, String raw) {

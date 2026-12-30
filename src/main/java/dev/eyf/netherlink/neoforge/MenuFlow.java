@@ -50,7 +50,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.dialog.ActionButton;
 import net.minecraft.server.dialog.CommonButtonData;
 import net.minecraft.server.dialog.CommonDialogData;
-import net.minecraft.server.dialog.ConfirmationDialog;
 import net.minecraft.server.dialog.Dialog;
 import net.minecraft.server.dialog.DialogAction;
 import net.minecraft.server.dialog.MultiActionDialog;
@@ -75,11 +74,11 @@ import net.minecraft.world.level.block.Blocks;
  * 本地菜单（全在 MC 端完成，离线可用；不消耗好感）。
  *
  * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词**整条相等**
- * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报。主菜单四行（2026-12-29 重排）：
- * 表头；「传送到玩家」「传送到死亡点」「传送到重生点」并排一行；「组队」（已经有队伍时叫「我的队伍」，
- * 2026-12-28 起的本地队伍，规则与文案在 TeamData）和「功能与福利」一行；最下面一行是自己的好感
- * 和「隐藏 / 公开」开关。「功能与福利」页里是末影箱（打开原版的末影箱界面）、展示手上的物品、
- * 赠送手上的物品，后面跟着开了的免费福利（{@link Welfare}，整活，默认关，各自冷却）——
+ * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报。聊天菜单与 G 键菜单（弹窗）是同一套导航
+ * （2026-12-30）：根菜单两行五个入口「传送」「组队」（已经有队伍时叫「我的队伍」，2026-12-28 起的本地队伍，
+ * 规则与文案在 TeamData）「功能」「福利」「我的好感」，每页末尾白色「返回」回上一级。「传送」页是传送到玩家 /
+ * 将其他玩家传送过来（都要对方同意）/ 死亡点 / 重生点；「功能」页是末影箱（打开原版的末影箱界面）、展示手上的物品、
+ * 赠送手上的物品；「福利」页是开了的免费福利（{@link Welfare}，整活，默认关，各自冷却）——
  * 「领取免费铁砧」（{@code menu-anvil-enable}）也在这一页，从头顶上方 20 格掉一个铁砧下来，
  * 冷却单独记（{@code menu-anvil-cooldown}，默认 120 秒）。重生点 = 死了会复活的地方：设过床 / 重生锚
  * 就是那儿，没设过就是主世界的世界出生点。玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
@@ -117,7 +116,6 @@ public final class MenuFlow {
         String itemGift = "赠送手上的物品";
         String itemTeam = TeamData.Text.DEFAULT_LABEL;
         String itemEnderChest = "末影箱";
-        String itemWelfare = "功能与福利";
         boolean giftEnable = true;
         boolean enderChestEnable = true;
         String itemAnvil = "领取免费铁砧";
@@ -148,13 +146,13 @@ public final class MenuFlow {
      * —— 留一点时间给玩家反应（用户 2026-12-29），别「修」成 40。
      */
     private static final int ANVIL_SLOW_TICKS = 30;
-    /** 「功能与福利」页每行最多几个按钮（再多一行放不下）。 */
+    /** 聊天版「功能」「福利」页每行最多几个按钮（再多一行放不下）。 */
     private static final int WELFARE_PER_ROW = 3;
     /** 弹窗页（根菜单与各子页）的按钮排几列。 */
     static final int DIALOG_COLUMNS = 2;
 
     /**
-     * 「功能与福利」里的免费福利（整活，默认关）。按钮名和悬停文字就是玩家看到的全部：发的是什么不剧透，
+     * 「福利」页里的免费福利（整活，默认关）。按钮名和悬停文字就是玩家看到的全部：发的是什么不剧透，
      * 领到了自己看。三端的文案逐字相同。发的东西按用户给的 give 指令原文记在 {@link Give} 里，由游戏自己解析。
      */
     enum Welfare {
@@ -362,48 +360,65 @@ public final class MenuFlow {
         return false;
     }
 
+    /** 聊天版根菜单五个入口的悬停：与 G 键根菜单那张表（Paper 的 DialogMenu.ROOT_BUTTONS、这里的 menu.json）逐字相同（守卫比对）。 */
+    static final String H_TELEPORT = "传送到玩家、死亡点、重生点，或把别人拉过来";
+    static final String H_TOOLS = "末影箱、展示与赠送";
+    static final String H_WELFARE = "免费福利，点开看看";
+    static final String H_KARMA = "看看自己的好感，可以隐藏或公开";
+    /** 聊天页底部「返回」的悬停：回根菜单 / 回上一页。 */
+    static final String H_BACK_ROOT = "回到主菜单";
+    static final String H_BACK_PAGE = "回到上一页";
+
     /**
-     * 触发菜单：私聊主菜单（主线程）。一共四行：表头、三个传送并排、「组队」（有队伍时是「我的队伍」）
-     * 和「功能与福利」、好感行。
+     * 触发菜单：聊天版根菜单（主线程）。入口与 G 键菜单的根菜单同一套（2026-12-30）：三行 —— 表头；
+     * 「传送」「组队」（有队伍时是「我的队伍」）「功能」；「福利」「我的好感」。每一页末尾的白色「返回」回上一级。
      */
     void openMainMenu(ServerPlayer player) {
         try {
             player.sendSystemMessage(menuHeader(cfg.title, 0xFFAA00));
-            // 传送三项并排：两个五字按钮加一个六字按钮，默认聊天宽度放得下
-            player.sendSystemMessage(Component.literal(" ")
-                    .append(menuButton(cfg.itemTeleportPlayer, 0x55FFFF, teleportPlayerHover(player),
-                            () -> sendPlayerMenu(player, 1, false)))
-                    .append(Component.literal(" "))
-                    .append(menuButton(cfg.itemTeleportDeath, 0xFF55FF, deathHover(player),
-                            () -> teleportToDeath(player)))
-                    .append(Component.literal(" "))
-                    .append(menuButton(cfg.itemTeleportRespawn, 0x55FF55, respawnHover(player),
-                            () -> teleportToRespawn(player))));
-            MutableComponent row = Component.literal(" ");
+            MutableComponent first = Component.literal(" ");
+            first.append(menuButton(D_TELEPORT, 0x55FFFF, Component.literal(H_TELEPORT), () -> sendTeleportPage(player)))
+                    .append(Component.literal(" "));
             if (teamOpener != null) {
-                // 「组队」只是入口，点进去的全在 TeamFlow；已经有队伍的人这颗按钮叫「我的队伍」，点了直接进队伍面板
+                // 「组队」只是入口，点进去的全在 TeamFlow（弹窗）；已经有队伍的人这颗按钮叫「我的队伍」，点了直接进队伍面板
                 boolean mine = inTeam.test(player);
-                row.append(menuButton(mine ? TeamData.Text.MY_TEAM : cfg.itemTeam, 0x5555FF,
-                        Component.literal(mine ? TeamData.Text.H_MY_TEAM_BUTTON : TeamData.Text.H_TEAM_BUTTON),
-                        () -> teamOpener.accept(player))).append(Component.literal("  "));
+                first.append(menuButton(mine ? TeamData.Text.MY_TEAM : cfg.itemTeam, 0x5555FF,
+                                Component.literal(mine ? TeamData.Text.H_MY_TEAM_BUTTON : TeamData.Text.H_TEAM_BUTTON),
+                                () -> teamOpener.accept(player)))
+                        .append(Component.literal(" "));
             }
-            row.append(menuButton(cfg.itemWelfare, 0xFFFF55,
-                    Component.literal("末影箱、展示与赠送、免费福利"), () -> openWelfareMenu(player)));
-            player.sendSystemMessage(row);
-            sendKarmaLine(player);
+            first.append(menuButton(D_TOOLS, 0xFFFF55, Component.literal(H_TOOLS), () -> sendToolsPage(player)));
+            player.sendSystemMessage(first);
+            player.sendSystemMessage(Component.literal(" ")
+                    .append(menuButton(D_WELFARE, 0x55FF55, Component.literal(H_WELFARE), () -> sendWelfarePage(player)))
+                    .append(Component.literal(" "))
+                    .append(menuButton(D_KARMA, 0xAAAAAA, Component.literal(H_KARMA), () -> sendKarmaPage(player))));
         } catch (Exception e) {
-            NetherLinkNeoForge.LOGGER.warn("发送菜单失败（{}）: {}",
-                    player.getScoreboardName(), e.getMessage());
+            NetherLinkNeoForge.LOGGER.warn("发送菜单失败（{}）: {}", player.getScoreboardName(), e.getMessage());
         }
     }
 
-    /**
-     * 「功能与福利」页：末影箱、展示、赠送在一块儿，开了的免费福利跟在后面，每行 {@value #WELFARE_PER_ROW} 个按钮。
-     * 福利按钮的悬停只有一句「点击领取……」：发的是什么不剧透（彩蛋），领到了自己看。
-     */
-    private void openWelfareMenu(ServerPlayer player) {
+    /** 聊天版「传送」页：传送到玩家 / 将其他玩家传送过来 / 死亡点 / 重生点（一行两个）；底部「返回」回根菜单。 */
+    private void sendTeleportPage(ServerPlayer player) {
         try {
-            player.sendSystemMessage(menuHeader(cfg.itemWelfare, 0xFFFF55));
+            player.sendSystemMessage(menuHeader(D_TELEPORT, 0x55FFFF));
+            sendRows(player, List.of(
+                    menuButton(cfg.itemTeleportPlayer, 0x55FFFF, teleportPlayerHover(player),
+                            () -> sendPlayerMenu(player, 1, ListMode.TPA)),
+                    menuButton(D_TPAHERE, 0x55FFFF, Component.literal(H_D_TPAHERE),
+                            () -> sendPlayerMenu(player, 1, ListMode.TPAHERE)),
+                    menuButton(cfg.itemTeleportDeath, 0xFF55FF, deathHover(player), () -> teleportToDeath(player)),
+                    menuButton(cfg.itemTeleportRespawn, 0x55FF55, respawnHover(player), () -> teleportToRespawn(player))), 2);
+            player.sendSystemMessage(chatBack(H_BACK_ROOT, () -> openMainMenu(player)));
+        } catch (Exception e) {
+            NetherLinkNeoForge.LOGGER.warn("发送「传送」页失败（{}）: {}", player.getScoreboardName(), e.getMessage());
+        }
+    }
+
+    /** 聊天版「功能」页：末影箱、展示、赠送在一块儿，每行 {@value #WELFARE_PER_ROW} 个按钮；底部「返回」回根菜单。 */
+    private void sendToolsPage(ServerPlayer player) {
+        try {
+            player.sendSystemMessage(menuHeader(D_TOOLS, 0xFFFF55));
             List<Component> items = new ArrayList<>();
             if (cfg.enderChestEnable) {
                 // 末影箱：打开的就是原版那个界面，里面是自己的东西
@@ -415,8 +430,23 @@ public final class MenuFlow {
             if (cfg.giftEnable) {
                 items.add(menuButton(cfg.itemGift, 0xFFFF55,
                         Component.literal("把手上的整组物品送给在线的玩家，对方不用确认"),
-                        () -> sendPlayerMenu(player, 1, true)));
+                        () -> sendPlayerMenu(player, 1, ListMode.GIFT)));
             }
+            sendRows(player, items, WELFARE_PER_ROW);
+            player.sendSystemMessage(chatBack(H_BACK_ROOT, () -> openMainMenu(player)));
+        } catch (Exception e) {
+            NetherLinkNeoForge.LOGGER.warn("发送「功能」页失败（{}）: {}", player.getScoreboardName(), e.getMessage());
+        }
+    }
+
+    /**
+     * 聊天版「福利」页：开了的免费福利跟在后面，每行 {@value #WELFARE_PER_ROW} 个按钮；一项都没开就直说。
+     * 福利按钮的悬停只有一句「点击领取……」：发的是什么不剧透（彩蛋），领到了自己看。
+     */
+    private void sendWelfarePage(ServerPlayer player) {
+        try {
+            player.sendSystemMessage(menuHeader(D_WELFARE, 0x55FF55));
+            List<Component> items = new ArrayList<>();
             for (Welfare w : Welfare.values()) {
                 if (welfareEnabled(w)) {
                     items.add(menuButton(w.label, 0x55FF55,
@@ -428,23 +458,45 @@ public final class MenuFlow {
                 items.add(menuButton(cfg.itemAnvil, 0x55FF55,
                         Component.literal("点击派送铁砧"), () -> dropAnvil(player)));
             }
-            for (int i = 0; i < items.size(); i += WELFARE_PER_ROW) {
-                MutableComponent line = Component.literal(" ");
-                for (Component item : items.subList(i, Math.min(items.size(), i + WELFARE_PER_ROW))) {
-                    line.append(item).append(Component.literal(" "));
-                }
-                player.sendSystemMessage(line);
+            if (items.isEmpty()) {
+                player.sendSystemMessage(Component.literal("  " + D_NO_WELFARE).withStyle(ChatFormatting.GRAY));
             }
-            player.sendSystemMessage(Component.literal(" ")
-                    .append(menuButton("返回", 0xFF5555, Component.literal("回到主菜单"),
-                            () -> openMainMenu(player))));
+            sendRows(player, items, WELFARE_PER_ROW);
+            player.sendSystemMessage(chatBack(H_BACK_ROOT, () -> openMainMenu(player)));
         } catch (Exception e) {
-            NetherLinkNeoForge.LOGGER.warn("发送「功能与福利」失败（{}）: {}",
-                    player.getScoreboardName(), e.getMessage());
+            NetherLinkNeoForge.LOGGER.warn("发送「福利」页失败（{}）: {}", player.getScoreboardName(), e.getMessage());
         }
     }
 
-    /** 主菜单最后一行：自己的好感（没连上 AstrBot 就说查不了，连着但还没推来就直说）+ 隐藏 / 公开开关。 */
+    /** 聊天版「我的好感」页：好感那一行（数值 + 隐藏 / 公开开关）；底部「返回」回根菜单。 */
+    private void sendKarmaPage(ServerPlayer player) {
+        try {
+            player.sendSystemMessage(menuHeader(D_KARMA, 0xAAAAAA));
+            sendKarmaLine(player);
+            player.sendSystemMessage(chatBack(H_BACK_ROOT, () -> openMainMenu(player)));
+        } catch (Exception e) {
+            NetherLinkNeoForge.LOGGER.warn("发送「我的好感」页失败（{}）: {}", player.getScoreboardName(), e.getMessage());
+        }
+    }
+
+    /** 聊天页的按钮每行几个往下排（默认聊天宽度放不下更多），每行前后各一个空格。 */
+    private static void sendRows(ServerPlayer player, List<Component> items, int perRow) {
+        for (int i = 0; i < items.size(); i += perRow) {
+            MutableComponent line = Component.literal(" ");
+            for (Component item : items.subList(i, Math.min(items.size(), i + perRow))) {
+                line.append(item).append(Component.literal(" "));
+            }
+            player.sendSystemMessage(line);
+        }
+    }
+
+    /** 聊天页底部的白色「返回」：回哪一页由调用方给（上一级）。 */
+    private Component chatBack(String hover, Runnable back) {
+        return menuButton(D_BACK, 0xFFFFFF, Component.literal(hover), back);
+    }
+
+    /** 「我的好感」页里好感那一行（聊天版与弹窗版各画各的）：自己的好感（没连上 AstrBot 就说查不了，连着但还没推来就直说）
+     * + 隐藏 / 公开开关。 */
     private void sendKarmaLine(ServerPlayer player) {
         Integer karma = karmaOf.apply(player.getScoreboardName());
         boolean hidden = hiddenKarma.contains(player.getUUID());
@@ -458,10 +510,13 @@ public final class MenuFlow {
                 .append(menuButton(hidden ? "公开我的好感" : "隐藏我的好感", 0xAAAAAA,
                         Component.literal(hidden ? "点一下：别人在玩家列表里就能看到你的好感"
                                 : "点一下：别人在玩家列表里就看不到你的好感"),
-                        () -> toggleKarmaHidden(player))));
+                        () -> {
+                            toggleKarmaHidden(player);
+                            sendKarmaPage(player);   // 重开本页，「返回」还在
+                        })));
     }
 
-    /** 切换「别人能不能在玩家列表里看到我的好感」，存盘后只重发好感那一行（开关和那句提示都在那一行里）。 */
+    /** 切换「别人能不能在玩家列表里看到我的好感」：存盘、说一句。之后重开哪一页（聊天版 / 弹窗版）由调用方定。 */
     private void toggleKarmaHidden(ServerPlayer player) {
         UUID id = player.getUUID();
         boolean hidden = !hiddenKarma.contains(id);
@@ -474,7 +529,6 @@ public final class MenuFlow {
         player.sendSystemMessage(Component.literal(hidden
                 ? "已隐藏：别人在玩家列表里看不到你的好感。"
                 : "已公开：别人在玩家列表里能看到你的好感。").withStyle(ChatFormatting.GRAY));
-        sendKarmaLine(player);
     }
 
     /**
@@ -557,18 +611,19 @@ public final class MenuFlow {
     }
 
     /**
-     * 第二层：列出在线玩家（分页，每项一个按钮）+ 翻页与返回。
+     * 聊天版玩家列表（分页，每项一个按钮）+ 翻页与返回：传送到对方身边 / 请对方过来 / 赠送手上的物品共用一页，
+     * 用途由 mode 决定（与弹窗版 showDialogPlayerList 同一套）。
      *
-     * @param gift 从「赠送手上的物品」进来的：点谁就是要把手上的东西送给谁（先私聊确认）
+     * @param mode 点了名单里的人是干什么（前两种要对方同意）；「返回」回传送页，赠送的回功能页
      */
-    private void sendPlayerMenu(ServerPlayer player, int page, boolean gift) {
+    private void sendPlayerMenu(ServerPlayer player, int page, ListMode mode) {
         try {
             List<ServerPlayer> targets = menuTargets(player);
             int total = targets.size();
             int size = pageSize();
             int pages = pageCount(total, size);
             int current = Math.min(Math.max(1, page), pages);
-            player.sendSystemMessage(menuHeader(gift ? cfg.itemGift : cfg.itemTeleportPlayer, 0x55FFFF));
+            player.sendSystemMessage(menuHeader(listTitle(mode), 0x55FFFF));
             if (total == 0) {
                 player.sendSystemMessage(Component.literal("  当前没有其他在线玩家。")
                         .withStyle(ChatFormatting.GRAY));
@@ -578,7 +633,7 @@ public final class MenuFlow {
                     info.append("第 " + current + "/" + pages + " 页 · ");
                 }
                 info.append("共 " + total + " 人在线");
-                if (gift) {
+                if (mode == ListMode.GIFT) {
                     ItemStack held = player.getInventory().getSelectedItem();
                     // 手上没东西也让看名单（点了会提示），但先说清楚现在送不出什么
                     info.append(held.isEmpty()
@@ -593,10 +648,10 @@ public final class MenuFlow {
                     final String name = target.getScoreboardName();
                     player.sendSystemMessage(Component.literal(" ")
                             .append(menuButton(name, 0x55FF55, entityHover(target, name), () -> {
-                                if (gift) {
+                                if (mode == ListMode.GIFT) {
                                     askGift(player, name, current);
                                 } else {
-                                    teleportToPlayerByName(player, name, current);
+                                    teleportToPlayerByName(player, name, current, mode);
                                 }
                             }))
                             .append(karmaSuffix(target)));
@@ -605,16 +660,18 @@ public final class MenuFlow {
             MutableComponent nav = Component.literal(" ");
             if (total > 0 && current > 1) {
                 nav.append(menuButton("上一页", 0x55FFFF, Component.literal("看上一页"),
-                        () -> sendPlayerMenu(player, current - 1, gift)))
+                        () -> sendPlayerMenu(player, current - 1, mode)))
                         .append(Component.literal(" "));
             }
             if (total > 0 && current < pages) {
                 nav.append(menuButton("下一页", 0x55FFFF, Component.literal("看下一页"),
-                        () -> sendPlayerMenu(player, current + 1, gift)))
+                        () -> sendPlayerMenu(player, current + 1, mode)))
                         .append(Component.literal(" "));
             }
-            nav.append(menuButton("返回", 0xFF5555, Component.literal("回到主菜单"),
-                    () -> openMainMenu(player)));
+            // 赠送名单是从「功能」页进来的，返回回那儿；另两种回「传送」页
+            nav.append(mode == ListMode.GIFT
+                    ? chatBack(H_BACK_PAGE, () -> sendToolsPage(player))
+                    : chatBack(H_BACK_PAGE, () -> sendTeleportPage(player)));
             player.sendSystemMessage(nav);
         } catch (Exception e) {
             NetherLinkNeoForge.LOGGER.warn("发送玩家列表失败（{}）: {}",
@@ -714,7 +771,7 @@ public final class MenuFlow {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null) {
             sendFail(player, targetName + " 已不在线。");
-            sendPlayerMenu(player, page, true);   // 名单变了，顺手重开一页
+            sendPlayerMenu(player, page, ListMode.GIFT);   // 名单变了，顺手重开一页
             return;
         }
         ItemStack held = player.getInventory().getSelectedItem();
@@ -803,9 +860,9 @@ public final class MenuFlow {
     }
 
     /** 向某玩家发传送请求（2026-12-30 起要对方同意，不再点了就传）。对方不在线时顺手重开当前页。 */
-    private void teleportToPlayerByName(ServerPlayer player, String targetName, int page) {
-        if (!requestTeleport(player, targetName, ListMode.TPA)) {
-            sendPlayerMenu(player, page, false);   // 名单变了，顺手重开一页
+    private void teleportToPlayerByName(ServerPlayer player, String targetName, int page, ListMode mode) {
+        if (!requestTeleport(player, targetName, mode)) {
+            sendPlayerMenu(player, page, mode);   // 名单变了，顺手重开一页
         }
     }
 
@@ -1101,8 +1158,10 @@ public final class MenuFlow {
     static final String D_KARMA = "我的好感";
     static final String D_TPAHERE = "将其他玩家传送过来";
     static final String D_BACK = "返回";
+    static final String D_EXIT = "退出";
     static final String H_D_BACK_ROOT = "回到根菜单";
     static final String H_D_BACK = "回到上一页";
+    static final String H_D_EXIT = "关闭菜单，回到游戏";
     static final String H_D_TP_PLAYER = "选一个在线玩家，向 TA 发送请求，TA 同意后你传送过去 · 60 秒内有效";
     static final String H_D_TPAHERE = "选一个在线玩家，向 TA 发送请求，TA 同意后传送过来 · 60 秒内有效";
     static final String H_D_DEATH = "回到上次死亡的地方";
@@ -1256,7 +1315,7 @@ public final class MenuFlow {
         };
     }
 
-    /** 弹窗的赠送确认（confirmation）：正文写明把什么送给谁、中间画着那组东西；「取消」回玩家列表。 */
+    /** 弹窗的赠送确认：正文写明把什么送给谁、中间画着那组东西；「返回」回赠送名单（ESC 同）。 */
     private void askGiftDialog(ServerPlayer player, String targetName, int page) {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null) {
@@ -1274,14 +1333,11 @@ public final class MenuFlow {
         shown.setCount(Math.max(1, Math.min(captured.getCount(), 99)));
         ActionButton yes = dialogButton("确认赠送", 0xFFFF55, Component.literal(H_D_GIFT_YES),
                 () -> giveHeldTo(player, targetName, captured));
-        ActionButton no = dialogButton("取消", 0xAAAAAA, Component.literal("东西不会动"), () -> {
-            player.sendSystemMessage(styled("已取消，东西没有动。", 0xAAAAAA, false));
-            showDialogPlayerList(player, page, ListMode.GIFT);
-        });
+        ActionButton back = dialogBack(() -> showDialogPlayerList(player, page, ListMode.GIFT));
         player.openDialog(Holder.direct(dialogConfirm(styled(cfg.itemGift, 0x55FFFF, true), List.of(
                 new PlainMessage(styled("把 " + itemText(captured) + " 送给 " + targetName + "？", 0xAAAAAA, false),
                         PlainMessage.DEFAULT_WIDTH),
-                new ItemBody(ItemStackTemplate.fromStack(shown), Optional.empty(), true, true, 64, 64)), yes, no)));
+                new ItemBody(ItemStackTemplate.fromStack(shown), Optional.empty(), true, true, 64, 64)), yes, back)));
     }
 
     /** 「功能」页：末影箱 / 展示手上的物品 / 赠送手上的物品（按开关显示）。 */
@@ -1318,7 +1374,7 @@ public final class MenuFlow {
         player.openDialog(Holder.direct(dialogPage(styled(D_WELFARE, 0x55FF55, true), body, actions, dialogBackRoot())));
     }
 
-    /** 「我的好感」页：正文是聊天版最后一行那句，按钮是隐藏 / 公开开关；点一下重开本页。 */
+    /** 「我的好感」页：正文是聊天版那一行的数值，按钮是隐藏 / 公开开关；点一下重开本页。 */
     private void showKarmaPage(ServerPlayer player) {
         Integer karma = karmaOf.apply(player.getScoreboardName());
         boolean hidden = hiddenKarma.contains(player.getUUID());
@@ -1335,20 +1391,39 @@ public final class MenuFlow {
         player.openDialog(Holder.direct(dialogPage(styled(D_KARMA, 0xAAAAAA, true), List.of(line), List.of(toggle), dialogBackRoot())));
     }
 
-    /** 弹窗页：标题 + 正文几行 + 按钮两列 + 底部一个退出按钮（「返回」或「关闭」）。队伍菜单（TeamFlow）也用。 */
-    MultiActionDialog dialogPage(Component title, List<Component> body, List<ActionButton> actions, ActionButton exit) {
+    /**
+     * 弹窗页：标题 + 正文几行 + 按钮两列（本页按钮，末尾红色「退出」）+ 底部白色「返回」（回上一级）。
+     * 原版把 ESC 绑在底部那个按钮上（ButtonListDialog.onCancel 取 exit_action 的动作）：ESC = 返回。队伍菜单（TeamFlow）也用。
+     */
+    MultiActionDialog dialogPage(Component title, List<Component> body, List<ActionButton> actions, ActionButton back) {
         List<DialogBody> lines = new ArrayList<>();
         for (Component line : body) {
             lines.add(new PlainMessage(line, PlainMessage.DEFAULT_WIDTH));
         }
         return new MultiActionDialog(new CommonDialogData(title, Optional.empty(), true, false,
-                DialogAction.CLOSE, lines, List.of()), actions, Optional.of(exit), DIALOG_COLUMNS);
+                DialogAction.CLOSE, lines, List.of()), withExit(actions), Optional.of(back), DIALOG_COLUMNS);
     }
 
-    /** 弹窗确认框（confirmation）：标题 + 正文 + 左「是」右「否」两个按钮，没有底部退出按钮。 */
-    ConfirmationDialog dialogConfirm(Component title, List<DialogBody> body, ActionButton yes, ActionButton no) {
-        return new ConfirmationDialog(new CommonDialogData(title, Optional.empty(), true, false, DialogAction.CLOSE,
-                body, List.of()), yes, no);
+    /** 本页按钮的后面补一个红色「退出」：不带动作，点了只关对话框、回到游戏（ESC 不走它，走底部的「返回」）。 */
+    static List<ActionButton> withExit(List<ActionButton> actions) {
+        List<ActionButton> grid = new ArrayList<>(actions);
+        grid.add(dialogExit());
+        return grid;
+    }
+
+    /** 弹窗按钮区末尾的「退出」（队伍菜单也用）：不带动作。 */
+    static ActionButton dialogExit() {
+        return new ActionButton(new CommonButtonData(styled(D_EXIT, 0xFF5555, false),
+                Optional.of(Component.literal(H_D_EXIT)), CommonButtonData.DEFAULT_WIDTH), Optional.empty());
+    }
+
+    /**
+     * 弹窗确认框：标题 + 正文 + 「确认」和红色「退出」两个按钮 + 底部白色「返回」（ESC = 返回）。
+     * 原版的 confirmation 类型只有「是 / 否」两个按钮、放不进「退出」，所以用 multi_action。
+     */
+    MultiActionDialog dialogConfirm(Component title, List<DialogBody> body, ActionButton yes, ActionButton back) {
+        return new MultiActionDialog(new CommonDialogData(title, Optional.empty(), true, false, DialogAction.CLOSE,
+                body, List.of()), withExit(List.of(yes)), Optional.of(back), DIALOG_COLUMNS);
     }
 
     /** 弹窗按钮（队伍菜单也用）：经 netherlink:dialog 通道回到 ActionFlow（一次性 key、主线程）。 */
@@ -1378,14 +1453,14 @@ public final class MenuFlow {
 
     /** 弹窗底部「返回」，悬停说明回哪一页（队伍菜单用）。 */
     ActionButton dialogBack(String hover, Runnable back) {
-        return dialogButton(D_BACK, 0xFF5555, Component.literal(hover), back);
+        return dialogButton(D_BACK, 0xFFFFFF, Component.literal(hover), back);
     }
 
     /** 弹窗底部「返回」到根菜单：根菜单是注册过的静态对话框，客户端本地跳转（show_dialog），不过服务端。 */
     ActionButton dialogBackRoot() {
         Holder<Dialog> root = server.registryAccess().lookupOrThrow(Registries.DIALOG).get(ROOT_KEY)
                 .orElseThrow(() -> new IllegalStateException("netherlink:menu dialog not registered (data file missing from jar?)"));
-        return new ActionButton(new CommonButtonData(styled(D_BACK, 0xFF5555, false),
+        return new ActionButton(new CommonButtonData(styled(D_BACK, 0xFFFFFF, false),
                 Optional.of(Component.literal(H_D_BACK_ROOT)), CommonButtonData.DEFAULT_WIDTH),
                 Optional.of(new StaticAction(new ClickEvent.ShowDialog(root))));
     }
