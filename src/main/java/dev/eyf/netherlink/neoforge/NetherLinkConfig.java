@@ -65,6 +65,8 @@ public final class NetherLinkConfig {
     public static final long DEFAULT_MENU_BOW_COOLDOWN = 120L;
     public static final boolean DEFAULT_MENU_ARROW_ENABLE = false;
     public static final long DEFAULT_MENU_ARROW_COOLDOWN = 120L;
+    public static final boolean DEFAULT_MENU_WEAPON_ENABLE = false;
+    public static final long DEFAULT_MENU_WEAPON_COOLDOWN = 120L;
     // ---- 组队（与 Paper 端 config.yml 的 team-* 键逐字对齐；兜底值与 TeamData 里的相同）----
     public static final String DEFAULT_MENU_ITEM_TEAM = "组队";
     public static final boolean DEFAULT_TEAM_ENABLE = true;
@@ -108,6 +110,8 @@ public final class NetherLinkConfig {
     public final long menuBowCooldown;
     public final boolean menuArrowEnable;
     public final long menuArrowCooldown;
+    public final boolean menuWeaponEnable;
+    public final long menuWeaponCooldown;
     public final String menuItemTeam;
     public final boolean teamEnable;
     public final int teamMaxSize;
@@ -128,6 +132,7 @@ public final class NetherLinkConfig {
                              String menuItemAnvil, boolean menuAnvilEnable, long menuAnvilCooldown,
                              String menuItemWelfare, boolean menuFoodEnable, long menuFoodCooldown,
                              boolean menuBowEnable, long menuBowCooldown, boolean menuArrowEnable, long menuArrowCooldown,
+                             boolean menuWeaponEnable, long menuWeaponCooldown,
                              String menuItemTeam, boolean teamEnable, int teamMaxSize, int teamMaxTeams,
                              boolean teamPvpDefault, boolean teamNameColor, String teamDefaultName) {
         this.host = host;
@@ -162,6 +167,8 @@ public final class NetherLinkConfig {
         this.menuBowCooldown = menuBowCooldown;
         this.menuArrowEnable = menuArrowEnable;
         this.menuArrowCooldown = menuArrowCooldown;
+        this.menuWeaponEnable = menuWeaponEnable;
+        this.menuWeaponCooldown = menuWeaponCooldown;
         this.menuItemTeam = menuItemTeam;
         this.teamEnable = teamEnable;
         this.teamMaxSize = teamMaxSize;
@@ -229,6 +236,8 @@ public final class NetherLinkConfig {
                 num(json, "menu-bow-cooldown", (int) DEFAULT_MENU_BOW_COOLDOWN),
                 bool(json, "menu-arrow-enable", DEFAULT_MENU_ARROW_ENABLE),
                 num(json, "menu-arrow-cooldown", (int) DEFAULT_MENU_ARROW_COOLDOWN),
+                bool(json, "menu-weapon-enable", DEFAULT_MENU_WEAPON_ENABLE),
+                num(json, "menu-weapon-cooldown", (int) DEFAULT_MENU_WEAPON_COOLDOWN),
                 str(json, "menu-item-team", DEFAULT_MENU_ITEM_TEAM),
                 bool(json, "team-enable", DEFAULT_TEAM_ENABLE),
                 num(json, "team-max-size", DEFAULT_TEAM_MAX_SIZE),
@@ -290,6 +299,8 @@ public final class NetherLinkConfig {
             o.addProperty("menu-bow-cooldown", DEFAULT_MENU_BOW_COOLDOWN);
             o.addProperty("menu-arrow-enable", DEFAULT_MENU_ARROW_ENABLE);
             o.addProperty("menu-arrow-cooldown", DEFAULT_MENU_ARROW_COOLDOWN);
+            o.addProperty("menu-weapon-enable", DEFAULT_MENU_WEAPON_ENABLE);
+            o.addProperty("menu-weapon-cooldown", DEFAULT_MENU_WEAPON_COOLDOWN);
             o.addProperty("_comment_team", "组队（本地菜单，不经 AstrBot）。team-max-size 每队人数上限，team-max-teams 全服队伍数上限");
             o.addProperty("menu-item-team", DEFAULT_MENU_ITEM_TEAM);
             o.addProperty("team-enable", DEFAULT_TEAM_ENABLE);

@@ -23,8 +23,11 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.brigadier.StringReader;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import net.minecraft.ChatFormatting;
+import net.minecraft.commands.arguments.item.ItemParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.component.DataComponents;
@@ -48,8 +51,6 @@ import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.item.component.ItemLore;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
@@ -111,6 +112,8 @@ public final class MenuFlow {
         long bowCooldownSec = 120L;
         boolean arrowEnable = false;
         long arrowCooldownSec = 120L;
+        boolean weaponEnable = false;
+        long weaponCooldownSec = 120L;
         long cooldownSec = 3L;
         int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
         /** 三种音效；null = 不响（主类 applySounds 时按配置解析）。 */
@@ -133,20 +136,43 @@ public final class MenuFlow {
 
     /**
      * 「功能与福利」里的免费福利（整活，默认关）。按钮名和悬停文字就是玩家看到的全部：发的是什么不剧透，
-     * 领到了自己看。三端的文案逐字相同。
+     * 领到了自己看。三端的文案逐字相同。发的东西按用户给的 give 指令原文记在 {@link Give} 里，由游戏自己解析。
      */
     enum Welfare {
-        FOOD("免费食物", "点击领取免费食物"),
-        BOW("免费弓", "点击领取免费弓"),
-        ARROW("免费箭矢", "点击领取免费箭矢");
+        FOOD("免费食物", "点击领取免费食物",
+                new Give("""
+                        minecraft:fishing_rod[minecraft:item_model="minecraft:cooked_beef",minecraft:custom_name='{"text":"牛排","italic":false}',minecraft:lore=['{"text":"右键获取美味食物","italic":false,"color":"gray"}']]
+                        """, 1),
+                new Give("""
+                        minecraft:rabbit_stew[food={nutrition:0,saturation:0.0,can_always_eat:true},consumable={consume_seconds:3.2,on_consume_effects:[{type:"minecraft:apply_effects",effects:[{id:"minecraft:hunger",duration:40,amplifier:255}]}]},max_stack_size=99]
+                        """, 99)),
+        BOW("免费弓", "点击领取免费弓",
+                new Give("""
+                        minecraft:flint_and_steel[minecraft:item_model="minecraft:bow",minecraft:custom_name='{"text":"引火弓","italic":false,"color":"gold"}',minecraft:lore=['{"text":"右键开火 · 小心走火","italic":false,"color":"red"}'],minecraft:max_damage=16]
+                        """, 1)),
+        ARROW("免费箭矢", "点击领取免费箭矢",
+                new Give("""
+                        minecraft:snowball[minecraft:item_model="minecraft:arrow",minecraft:item_name='"箭"',minecraft:max_stack_size=65]
+                        """, 65)),
+        WEAPON("免费武器", "点击领取免费武器",
+                new Give("""
+                        minecraft:wooden_hoe[item_model="minecraft:netherite_sword",custom_name={text:"「寂灭·地脉裁决」",color:"#FF3030",bold:true,italic:false},lore=[{text:"✦ 远古灾厄之刃 ✦",color:"#FF8C00",bold:true,italic:false},{text:"剑锋触土之时，地脉将回应你的挥斩",color:"#C084FC",italic:false},{text:"地脉轰鸣，群山低首",color:"gray",italic:true},{text:"◆ 未觉醒的禁忌力量",color:"#555555",italic:false}],attribute_modifiers=[{type:"minecraft:attack_damage",amount:0,operation:"add_value",id:"minecraft:base_attack_damage",slot:"mainhand",display:{type:"override",value:{text:" ∞ 攻击伤害",color:"dark_green"}}},{type:"minecraft:attack_speed",amount:-3.6,operation:"add_value",id:"minecraft:base_attack_speed",slot:"mainhand",display:{type:"hidden"}}],enchantment_glint_override=true,rarity="epic",custom_data={fake_sword:1b}]
+                        """, 1));
 
         final String label;
         final String hover;
+        /** 这一份福利里有哪几样（有的福利一次发两样）。 */
+        final Give[] gives;
 
-        Welfare(String label, String hover) {
+        Welfare(String label, String hover, Give... gives) {
             this.label = label;
             this.hover = hover;
+            this.gives = gives;
         }
+    }
+
+    /** 一份福利里的一样东西：give 指令里物品那一段的原文 + 数量。原样交给游戏解析，和手敲指令发出来的一模一样。 */
+    private record Give(String item, int count) {
     }
 
     private final MenuConfig cfg = new MenuConfig();
@@ -380,8 +406,8 @@ public final class MenuFlow {
             }
             if (cfg.anvilEnable) {
                 // 整活：天上掉铁砧。默认关着，想要的服务器自己打开
-                items.add(menuButton(cfg.itemAnvil, 0xAAAAAA,
-                        Component.literal("天上掉个铁砧下来，注意查收"), () -> dropAnvil(player)));
+                items.add(menuButton(cfg.itemAnvil, 0x55FF55,
+                        Component.literal("点击派送铁砧"), () -> dropAnvil(player)));
             }
             for (int i = 0; i < items.size(); i += WELFARE_PER_ROW) {
                 MutableComponent line = Component.literal(" ");
@@ -391,7 +417,7 @@ public final class MenuFlow {
                 player.sendSystemMessage(line);
             }
             player.sendSystemMessage(Component.literal(" ")
-                    .append(menuButton("返回", 0xAAAAAA, Component.literal("回到主菜单"),
+                    .append(menuButton("返回", 0xFF5555, Component.literal("回到主菜单"),
                             () -> openMainMenu(player))));
         } catch (Exception e) {
             NetherLinkNeoForge.LOGGER.warn("发送「功能与福利」失败（{}）: {}",
@@ -568,7 +594,7 @@ public final class MenuFlow {
                         () -> sendPlayerMenu(player, current + 1, gift)))
                         .append(Component.literal(" "));
             }
-            nav.append(menuButton("返回", 0xAAAAAA, Component.literal("回到主菜单"),
+            nav.append(menuButton("返回", 0xFF5555, Component.literal("回到主菜单"),
                     () -> openMainMenu(player)));
             player.sendSystemMessage(nav);
         } catch (Exception e) {
@@ -892,6 +918,7 @@ public final class MenuFlow {
             case FOOD -> cfg.foodEnable;
             case BOW -> cfg.bowEnable;
             case ARROW -> cfg.arrowEnable;
+            case WEAPON -> cfg.weaponEnable;
         };
     }
 
@@ -900,6 +927,7 @@ public final class MenuFlow {
             case FOOD -> cfg.foodCooldownSec;
             case BOW -> cfg.bowCooldownSec;
             case ARROW -> cfg.arrowCooldownSec;
+            case WEAPON -> cfg.weaponCooldownSec;
         };
     }
 
@@ -914,9 +942,12 @@ public final class MenuFlow {
             return;
         }
         try {
-            ItemStack stack = welfareItem(w);
-            boolean full = !player.getInventory().add(stack);
-            if (full) {
+            boolean full = false;
+            for (ItemStack stack : welfareStacks(player, w)) {
+                if (player.getInventory().add(stack)) {
+                    continue;
+                }
+                full = true;
                 // 背包放不下的掉在脚边 —— 与 /give 的行为一致，不算失败
                 var drop = player.createItemStackToDrop(stack, true, false);
                 if (drop != null) {
@@ -949,38 +980,17 @@ public final class MenuFlow {
         return left <= 0 ? 0L : (left + 999) / 1000;
     }
 
-    /** 一份福利长什么样（物品、模型、名字、说明都是用户 2026-12-29 给的 give 指令，原样搬过来）。 */
-    private static ItemStack welfareItem(Welfare w) {
-        ItemStack stack = new ItemStack(switch (w) {
-            case FOOD -> Items.FISHING_ROD;
-            case BOW -> Items.FLINT_AND_STEEL;
-            case ARROW -> Items.SNOWBALL;
-        });
-        switch (w) {
-            case FOOD -> {
-                stack.set(DataComponents.ITEM_MODEL, Identifier.withDefaultNamespace("cooked_beef"));
-                stack.set(DataComponents.CUSTOM_NAME, Component.literal("牛排").withStyle(style -> style.withItalic(false)));
-                stack.set(DataComponents.LORE, new ItemLore(List.of(Component.literal("右键获取美味食物")
-                        .withStyle(style -> style.withColor(ChatFormatting.GRAY).withItalic(false)))));
-            }
-            case BOW -> {
-                stack.set(DataComponents.ITEM_MODEL, Identifier.withDefaultNamespace("bow"));
-                stack.set(DataComponents.CUSTOM_NAME, Component.literal("引火弓")
-                        .withStyle(style -> style.withColor(ChatFormatting.GOLD).withItalic(false)));
-                stack.set(DataComponents.LORE, new ItemLore(List.of(Component.literal("右键开火 · 小心走火")
-                        .withStyle(style -> style.withColor(ChatFormatting.RED).withItalic(false)))));
-                stack.set(DataComponents.MAX_DAMAGE, 16);   // 耐久按给的改成 16
-            }
-            case ARROW -> {
-                stack.set(DataComponents.ITEM_MODEL, Identifier.withDefaultNamespace("arrow"));
-                stack.set(DataComponents.ITEM_NAME, Component.literal("箭"));
-                stack.set(DataComponents.MAX_STACK_SIZE, 65);
-            }
-            default -> {
-            }
+    /**
+     * 一份福利里有哪几样：用户给的 give 指令原文（{@link Give}），交给 /give 自己用的那个解析器 —— 和手敲指令发出来的
+     * 一模一样。解析不了会抛 CommandSyntaxException，由 giveWelfare 统一说「没能发放」。
+     */
+    private static List<ItemStack> welfareStacks(ServerPlayer player, Welfare w) throws CommandSyntaxException {
+        List<ItemStack> out = new ArrayList<>();
+        ItemParser parser = new ItemParser(player.level().registryAccess());
+        for (Give g : w.gives) {
+            out.add(parser.parse(new StringReader(g.item().strip())).createItemStack(g.count()));
         }
-        stack.setCount(w == Welfare.ARROW ? 65 : 1);
-        return stack;
+        return out;
     }
 
     /** 重生点 = 死了会复活的地方：所在维度、坐标、朝向，以及是不是世界出生点。 */

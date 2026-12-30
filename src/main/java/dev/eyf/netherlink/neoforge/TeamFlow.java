@@ -303,7 +303,7 @@ public final class TeamFlow {
                                 () -> doJoin(player, teamId))
                         : styled(TeamData.Text.cannotJoin(t.joinOpen), 0x555555, false)));
         player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(TeamData.Text.BACK, 0xAAAAAA, Component.literal(TeamData.Text.H_BACK_LIST),
+                .append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(TeamData.Text.H_BACK_LIST),
                         () -> sendTeamList(player, 1))));
     }
 
@@ -375,7 +375,7 @@ public final class TeamFlow {
                             () -> doLeave(player))));
         }
         player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(TeamData.Text.BACK, 0xAAAAAA, Component.literal(TeamData.Text.H_BACK_MAIN),
+                .append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(TeamData.Text.H_BACK_MAIN),
                         () -> mainMenu.accept(player))));
     }
 
@@ -428,7 +428,7 @@ public final class TeamFlow {
             }
         }
         player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(TeamData.Text.BACK, 0xAAAAAA, Component.literal(TeamData.Text.H_BACK_PANEL),
+                .append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(TeamData.Text.H_BACK_PANEL),
                         () -> sendPanel(player))));
     }
 
@@ -881,7 +881,7 @@ public final class TeamFlow {
             nav.append(button(TeamData.Text.NEXT, 0x55FFFF, Component.literal(TeamData.Text.H_NEXT), next))
                     .append(Component.literal(" "));
         }
-        nav.append(button(TeamData.Text.BACK, 0xAAAAAA, Component.literal(backHover), back));
+        nav.append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(backHover), back));
         player.sendSystemMessage(nav);
     }
 

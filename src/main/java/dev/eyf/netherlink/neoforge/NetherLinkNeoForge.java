@@ -693,6 +693,8 @@ public class NetherLinkNeoForge {
         m.bowCooldownSec = Math.max(0L, cfg.menuBowCooldown);
         m.arrowEnable = cfg.menuArrowEnable;
         m.arrowCooldownSec = Math.max(0L, cfg.menuArrowCooldown);
+        m.weaponEnable = cfg.menuWeaponEnable;
+        m.weaponCooldownSec = Math.max(0L, cfg.menuWeaponCooldown);
         // 三个音效：空 = 不响，认不出的用默认值（与 Paper 端同一口径）
         menuFlow.applySounds(cfg.menuSoundClick, cfg.menuSoundSuccess, cfg.menuSoundFail);
     }
