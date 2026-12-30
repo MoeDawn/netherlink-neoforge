@@ -125,6 +125,9 @@ public final class ActionFlow {
     };
     private java.util.function.Consumer<ServerPlayer> failSound = p -> {
     };
+    /** G 键根菜单（静态对话框）上的按钮点了 → 按玩家现开那一页（MenuFlow）。主类接上，没接就什么都不开。 */
+    private java.util.function.BiConsumer<ServerPlayer, String> dialogPages = (p, page) -> {
+    };
 
     private final MinecraftServer server;
     private final ItemTool items;
@@ -137,6 +140,11 @@ public final class ActionFlow {
     /** 接上本地菜单的点击音（MenuFlow 的 playClick）。菜单和队伍菜单的按钮都走 CLICK_MENU，所以在这里放。 */
     void setMenuClickSound(java.util.function.Consumer<ServerPlayer> sound) {
         this.menuClickSound = sound;
+    }
+
+    /** 接上 G 键根菜单的页面入口（MenuFlow 的 openDialogPage）。根菜单按钮的 id 是 netherlink:menu_<页名>。 */
+    void setDialogPages(java.util.function.BiConsumer<ServerPlayer, String> opener) {
+        this.dialogPages = opener;
     }
 
     /** 接上确认卡的结果音效（MenuFlow 的 playSuccess / playFail）。点按钮的那一声用 {@link #setMenuClickSound}。 */
@@ -193,8 +201,14 @@ public final class ActionFlow {
             DialogAction act = dialogActions.remove(key);
             // 对话框按钮同样一次性：点了就移除；过期的不算
             if (act != null && System.currentTimeMillis() - act.createdAt() <= MENU_ACTION_LIFETIME_MS) {
+                menuClickSound.accept(player);      // 弹窗按钮点了也响一声（与聊天按钮、Paper 端一致）
                 act.action().accept(player, tag == null ? new net.minecraft.nbt.CompoundTag() : tag);
             }
+            return true;
+        }
+        if (id.getNamespace().equals("netherlink") && id.getPath().startsWith("menu_")) {
+            // G 键根菜单（数据文件里的静态对话框）上的按钮：没有 payload，靠 id 分辨点了哪个入口
+            dialogPages.accept(player, id.getPath().substring("menu_".length()));
             return true;
         }
         return false;

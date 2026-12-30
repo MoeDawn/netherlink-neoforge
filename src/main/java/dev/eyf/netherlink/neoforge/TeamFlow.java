@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -106,6 +107,9 @@ public final class TeamFlow {
     };
     /** 「组队」两个字：就是主菜单那个按钮的配置值（默认值见 TeamData.Text）。 */
     private String label = TeamData.Text.DEFAULT_LABEL;
+    /** 弹窗页的画法与按钮回调都在 MenuFlow（与主菜单同一套）；主类接上。 */
+    private MenuFlow dialogs;
+
     /** 办成了 / 没办成的音效（都是 MenuFlow 的）；主类接上，没接就不响。点按钮的那一声在 ActionFlow 里统一放。 */
     private Consumer<ServerPlayer> successSound = p -> {
     };
@@ -145,6 +149,11 @@ public final class TeamFlow {
     }
 
     /** 接上组队操作的结果音效：办成了响一声，没办成（红字）响另一声。 */
+    /** 接上 MenuFlow：队伍页面是弹窗，画法与按钮回调用它的那一套。 */
+    void setDialogHost(MenuFlow menu) {
+        this.dialogs = menu;
+    }
+
     void setResultSounds(Consumer<ServerPlayer> success, Consumer<ServerPlayer> fail) {
         this.successSound = success;
         this.failSound = fail;
@@ -215,7 +224,7 @@ public final class TeamFlow {
     // 入口
     // ------------------------------------------------------------------
 
-    /** 主菜单的「组队」按钮：没有队伍 → 队伍列表（点队名看成员，能加的直接加）；有队伍 → 队伍面板。 */
+    /** 主菜单「组队」按钮和 G 键根菜单「组队」（MenuFlow 转来）：没有队伍 → 队伍列表；有队伍 → 队伍面板。都是弹窗。 */
     void openTeamMenu(ServerPlayer player) {
         if (!cfg.enable) {
             return;
@@ -225,86 +234,90 @@ public final class TeamFlow {
                 saveData();
             }
             if (data.teamOf(player.getUUID()) == null) {
-                sendTeamList(player, 1);
+                showTeamList(player, 1);
             } else {
-                sendPanel(player);
+                showPanel(player);
             }
         } catch (Exception e) {
-            log.warn("发送组队菜单失败（{}）: {}", player.getScoreboardName(), e.toString());
+            log.warn("打开组队菜单失败（{}）: {}", player.getScoreboardName(), e.toString());
         }
     }
 
     /**
-     * 没有队伍时的那一页：全部队伍一页页列出来，队名可点（点开看成员）；能加的后面标「允许加入」，
-     * 满了 / 关闭的标「无法加入」（原因在悬停里）。最下面是「创建队伍」。
+     * 队伍列表（没有队伍时）：每支队伍一个按钮（队名 + 允许加入 / 无法加入，原因在悬停里），点开看成员；
+     * 翻页按钮排在最后，再下面「创建队伍」（到了上限改成一句说明）；底部「返回」回根菜单。
      */
-    private void sendTeamList(ServerPlayer player, int page) {
+    private void showTeamList(ServerPlayer player, int page) {
         try {
             List<TeamData.Team> all = data.list();
             int size = pageSize();
             int pages = pageCount(all.size(), size);
             int current = Math.min(Math.max(1, page), pages);
-            player.sendSystemMessage(header(label, 0x5555FF));
+            List<Component> body = new ArrayList<>();
+            List<ActionButton> actions = new ArrayList<>();
             if (all.isEmpty()) {
-                player.sendSystemMessage(gray(TeamData.Text.noTeamsYet()));
+                body.add(gray(TeamData.Text.noTeamsYet()));
             } else {
-                player.sendSystemMessage(gray(TeamData.Text.teamListLine(
-                        size == Integer.MAX_VALUE ? null : current, pages, all.size())));
+                body.add(gray(TeamData.Text.teamListLine(size == Integer.MAX_VALUE ? null : current, pages, all.size())));
                 int from = (current - 1) * size;
                 int to = (int) Math.min((long) all.size(), (long) from + size);
                 for (TeamData.Team t : all.subList(from, to)) {
-                    // 把队伍 id 捕获进闭包：点了再按 id 重查，队伍没了会如实说
                     final String id = t.id;
                     boolean canJoin = data.canJoin(t);
-                    player.sendSystemMessage(Component.empty()
-                            .append(button(TeamData.Text.DOT + t.name, t.color().rgb,
-                                    Component.literal(TeamData.Text.hTeamEntry(t.joinOpen, data.isFull(t))),
-                                    () -> sendTeamDetail(player, id)))
-                            .append(styled(canJoin ? TeamData.Text.JOIN_ABLE : TeamData.Text.JOIN_BLOCKED,
-                                    canJoin ? 0x55FF55 : 0x555555, false)));
+                    actions.add(dialogs.dialogButton(
+                            styled(TeamData.Text.DOT + t.name, t.color().rgb, false)
+                                    .append(Component.literal(canJoin ? TeamData.Text.JOIN_ABLE : TeamData.Text.JOIN_BLOCKED)
+                                            .withStyle(canJoin ? ChatFormatting.GREEN : ChatFormatting.DARK_GRAY)),
+                            Component.literal(TeamData.Text.hTeamEntry(t.joinOpen, data.isFull(t))),
+                            () -> showTeamDetail(player, id)));
+                }
+                if (current > 1) {
+                    actions.add(dialogs.dialogButton(TeamData.Text.PREV, 0x55FFFF, Component.literal(TeamData.Text.H_PREV),
+                            () -> showTeamList(player, current - 1)));
+                }
+                if (current < pages) {
+                    actions.add(dialogs.dialogButton(TeamData.Text.NEXT, 0x55FFFF, Component.literal(TeamData.Text.H_NEXT),
+                            () -> showTeamList(player, current + 1)));
                 }
             }
-            boolean canCreate = cfg.maxTeams <= 0 || all.size() < cfg.maxTeams;
-            if (canCreate) {
-                player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                        .append(button(TeamData.Text.CREATE, 0x55FF55, Component.literal(TeamData.Text.H_CREATE),
-                                () -> showCreateDialog(player))));
+            if (cfg.maxTeams <= 0 || all.size() < cfg.maxTeams) {
+                actions.add(dialogs.dialogButton(TeamData.Text.CREATE, 0x55FF55, Component.literal(TeamData.Text.H_CREATE),
+                        () -> showCreateDialog(player)));
             } else {
-                player.sendSystemMessage(styled(TeamData.Text.teamLimitLine(cfg.maxTeams), 0x555555, false));
+                body.add(styled(TeamData.Text.teamLimitLine(cfg.maxTeams), 0x555555, false));
             }
-            nav(player, all.isEmpty() ? 0 : current, pages, TeamData.Text.H_BACK_MAIN,
-                    () -> sendTeamList(player, current - 1), () -> sendTeamList(player, current + 1),
-                    () -> mainMenu.accept(player));
+            player.openDialog(Holder.direct(dialogs.dialogPage(styled(label, 0x5555FF, true), body, actions,
+                    dialogs.dialogBackRoot())));
         } catch (Exception e) {
-            log.warn("发送队伍列表失败（{}）: {}", player.getScoreboardName(), e.toString());
+            log.warn("打开队伍列表失败（{}）: {}", player.getScoreboardName(), e.toString());
         }
     }
 
     /**
-     * 点了列表里的一个队名：看这支队伍的成员和职位；能加就给「加入队伍」。队伍没了、或者自己已经有队伍了
+     * 点了列表里的一支队伍：正文是状态和成员，能加就给「加入队伍」。队伍没了、或者自己已经有队伍了
      * （点了旧按钮），回到队伍列表。
      */
-    private void sendTeamDetail(ServerPlayer player, String teamId) {
+    private void showTeamDetail(ServerPlayer player, String teamId) {
         TeamData.Team t = data.team(teamId);
         if (t == null || data.teamOf(player.getUUID()) != null) {
-            sendTeamList(player, 1);
+            showTeamList(player, 1);
             return;
         }
         int color = t.color().rgb;
-        player.sendSystemMessage(header(TeamData.Text.DOT + t.name, color));
-        player.sendSystemMessage(gray(TeamData.Text.panelStatus(t, cfg.maxSize)));
+        List<Component> body = new ArrayList<>();
+        body.add(gray(TeamData.Text.panelStatus(t, cfg.maxSize)));
         for (UUID m : t.members) {
-            player.sendSystemMessage(memberRow(t, m, color));
+            body.add(memberRow(t, m, color));
         }
-        boolean canJoin = data.canJoin(t);
-        player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(canJoin
-                        ? button(TeamData.Text.JOIN, 0x55FF55, Component.literal(TeamData.Text.H_JOIN),
-                                () -> doJoin(player, teamId))
-                        : styled(TeamData.Text.cannotJoin(t.joinOpen), 0x555555, false)));
-        player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(TeamData.Text.H_BACK_LIST),
-                        () -> sendTeamList(player, 1))));
+        List<ActionButton> actions = new ArrayList<>();
+        if (data.canJoin(t)) {
+            actions.add(dialogs.dialogButton(TeamData.Text.JOIN, 0x55FF55, Component.literal(TeamData.Text.H_JOIN),
+                    () -> doJoin(player, teamId)));
+        } else {
+            body.add(styled(TeamData.Text.cannotJoin(t.joinOpen), 0x555555, false));
+        }
+        player.openDialog(Holder.direct(dialogs.dialogPage(styled(TeamData.Text.DOT + t.name, color, true), body,
+                actions, dialogs.dialogBack(TeamData.Text.H_BACK_LIST, () -> showTeamList(player, 1)))));
     }
 
     /** 成员一行：职位标记 + 名字（队伍颜色）+「（队长）」「（管理员）」「（离线）」。队伍面板和队伍详情共用。 */
@@ -316,155 +329,198 @@ public final class TeamFlow {
                 .append(gray(TeamData.Text.memberSuffix(r, isOnline(m))));
     }
 
-
     private void doJoin(ServerPlayer player, String teamId) {
         after(player, data.join(player.getUUID(), player.getScoreboardName(), teamId));
     }
 
-    /** 队伍面板：抬头是队伍名（队伍颜色），状态一行、成员每人一行，下面按身份给按钮。 */
-    private void sendPanel(ServerPlayer player) {
+    /**
+     * 队伍面板（有队伍）：正文是状态和成员，按钮按任务分组：「邀请玩家」全员有；「队伍设置」「成员管理」
+     * 队长和管理员有；队长「解散队伍」，其他人「退出队伍」。底部「返回」回根菜单。
+     */
+    private void showPanel(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
-            sendTeamList(player, 1);
+            showTeamList(player, 1);
             return;
         }
         TeamData.Role me = TeamData.roleIn(t, player.getUUID());
-        int color = t.color().rgb;
-        player.sendSystemMessage(header(t.name, color));
-        player.sendSystemMessage(gray(TeamData.Text.panelStatus(t, cfg.maxSize)));
+        List<Component> body = new ArrayList<>();
+        body.add(gray(TeamData.Text.panelStatus(t, cfg.maxSize)));
         for (UUID m : t.members) {
-            player.sendSystemMessage(memberRow(t, m, color));
+            body.add(memberRow(t, m, t.color().rgb));
         }
+        List<ActionButton> actions = new ArrayList<>();
+        actions.add(dialogs.dialogButton(TeamData.Text.INVITE, 0x55FFFF, Component.literal(TeamData.Text.H_INVITE),
+                () -> showInviteList(player, 1)));
         if (me == TeamData.Role.LEADER || me == TeamData.Role.ADMIN) {
-            player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                    .append(button(TeamData.Text.pvpButton(t.pvp), 0xFFFF55,
-                            Component.literal(TeamData.Text.hPvp(t.pvp)), () -> toggle(player, false)))
-                    .append(Component.literal("  "))
-                    .append(button(TeamData.Text.joinButton(t.joinOpen), 0xFFFF55,
-                            Component.literal(TeamData.Text.hJoinOpen(t.joinOpen)), () -> toggle(player, true)))
-                    .append(Component.literal("  "))
-                    .append(button(TeamData.Text.KICK, 0xFFFF55,
-                            Component.literal(TeamData.Text.H_KICK), () -> sendPicker(player, TeamData.Picker.KICK))));
+            actions.add(dialogs.dialogButton(TeamData.Text.SETTINGS, 0xFFFF55,
+                    Component.literal(TeamData.Text.H_SETTINGS), () -> showSettings(player)));
+            actions.add(dialogs.dialogButton(TeamData.Text.MEMBERS, 0xFFFF55,
+                    Component.literal(TeamData.Text.H_MEMBERS), () -> showMembers(player)));
         }
-        player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(TeamData.Text.INVITE, 0x55FFFF, Component.literal(TeamData.Text.H_INVITE),
-                        () -> sendInvitePicker(player, 1))));
         if (me == TeamData.Role.LEADER) {
-            player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                    .append(button(TeamData.Text.TRANSFER, 0x55FFFF, Component.literal(TeamData.Text.H_TRANSFER),
-                            () -> sendPicker(player, TeamData.Picker.TRANSFER)))
-                    .append(Component.literal("  "))
-                    .append(button(TeamData.Text.RENAME, 0x55FFFF, Component.literal(TeamData.Text.H_RENAME),
-                            () -> showRenameDialog(player)))
-                    .append(Component.literal("  "))
-                    .append(button(TeamData.Text.RECOLOR, 0x55FFFF, Component.literal(TeamData.Text.H_RECOLOR),
-                            () -> showRecolorDialog(player))));
-            player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                    .append(button(TeamData.Text.PROMOTE, 0x55FFFF, Component.literal(TeamData.Text.H_PROMOTE),
-                            () -> sendPicker(player, TeamData.Picker.PROMOTE)))
-                    .append(Component.literal("  "))
-                    .append(button(TeamData.Text.DEMOTE, 0xAAAAAA, Component.literal(TeamData.Text.H_DEMOTE),
-                            () -> sendPicker(player, TeamData.Picker.DEMOTE))));
-            player.sendSystemMessage(styled(TeamData.Text.leaderLeave(), 0x555555, false));
-            player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                    .append(button(TeamData.Text.DISBAND, 0xFF5555, Component.literal(TeamData.Text.H_DISBAND),
-                            () -> askDisband(player))));
+            actions.add(dialogs.dialogButton(TeamData.Text.DISBAND, 0xFF5555,
+                    Component.literal(TeamData.Text.H_DISBAND), () -> askDisband(player)));
         } else {
-            player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                    .append(button(TeamData.Text.LEAVE, 0xAAAAAA, Component.literal(TeamData.Text.H_LEAVE),
-                            () -> doLeave(player))));
+            actions.add(dialogs.dialogButton(TeamData.Text.LEAVE, 0xAAAAAA, Component.literal(TeamData.Text.H_LEAVE),
+                    () -> doLeave(player)));
         }
-        player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(TeamData.Text.H_BACK_MAIN),
-                        () -> mainMenu.accept(player))));
+        player.openDialog(Holder.direct(dialogs.dialogPage(styled(t.name, t.color().rgb, true), body, actions,
+                dialogs.dialogBackRoot())));
     }
 
-    /** 开关队内 PVP（join = false）或开放 / 关闭加入（join = true）：按现在状态取反。 */
+    /** 队伍设置（队长和管理员）：队内 PVP 开关、加入开关；队长多两个：改名字、改颜色。改完重开本页。 */
+    private void showSettings(ServerPlayer player) {
+        TeamData.Team t = data.teamOf(player.getUUID());
+        TeamData.Role me = t == null ? null : TeamData.roleIn(t, player.getUUID());
+        if (t == null || me == TeamData.Role.MEMBER) {
+            showPanel(player);   // 没队伍了，或身份变了（点了旧按钮）
+            return;
+        }
+        List<ActionButton> actions = new ArrayList<>();
+        actions.add(dialogs.dialogButton(TeamData.Text.pvpButton(t.pvp), 0xFFFF55,
+                Component.literal(TeamData.Text.hPvp(t.pvp)), () -> toggle(player, false)));
+        actions.add(dialogs.dialogButton(TeamData.Text.joinButton(t.joinOpen), 0xFFFF55,
+                Component.literal(TeamData.Text.hJoinOpen(t.joinOpen)), () -> toggle(player, true)));
+        if (me == TeamData.Role.LEADER) {
+            actions.add(dialogs.dialogButton(TeamData.Text.RENAME, 0x55FFFF,
+                    Component.literal(TeamData.Text.H_RENAME), () -> showRenameDialog(player)));
+            actions.add(dialogs.dialogButton(TeamData.Text.RECOLOR, 0x55FFFF,
+                    Component.literal(TeamData.Text.H_RECOLOR), () -> showRecolorDialog(player)));
+        }
+        player.openDialog(Holder.direct(dialogs.dialogPage(styled(TeamData.Text.SETTINGS, 0xFFFF55, true), List.of(),
+                actions, dialogs.dialogBack(TeamData.Text.H_BACK_PANEL, () -> showPanel(player)))));
+    }
+
     private void toggle(ServerPlayer player, boolean join) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
-            sendTeamList(player, 1);
+            showTeamList(player, 1);
             return;
         }
         TeamData.Result r = join
                 ? data.setJoinOpen(player.getUUID(), !t.joinOpen)
                 : data.setPvp(player.getUUID(), !t.pvp);
-        after(player, r);
+        after(player, r, () -> showSettings(player));
     }
 
     private void doLeave(ServerPlayer player) {
         after(player, data.leave(player.getUUID()));
     }
 
+    /** 解散队伍：先弹确认。 */
     private void askDisband(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
-            sendTeamList(player, 1);
+            showTeamList(player, 1);
             return;
         }
-        sendConfirm(player, TeamData.Text.confirmDisband(t.name), TeamData.Text.YES_DISBAND, 0xFF5555,
-                () -> after(player, data.disband(player.getUUID())));
+        ActionButton yes = dialogs.dialogButton(TeamData.Text.YES_DISBAND, 0xFF5555,
+                Component.literal(TeamData.Text.H_YES), () -> after(player, data.disband(player.getUUID()), null));
+        player.openDialog(Holder.direct(dialogs.dialogConfirm(styled(TeamData.Text.DISBAND, 0xFF5555, true),
+                List.of(new PlainMessage(gray(TeamData.Text.confirmDisband(t.name)), PlainMessage.DEFAULT_WIDTH)),
+                yes, cancelTo(this::showPanel))));
     }
 
-    /** 成员名单：移出 / 转让 / 任命 / 取消管理员共用，列谁由 TeamData 按各操作的规则定。 */
-    private void sendPicker(ServerPlayer player, TeamData.Picker kind) {
+    /** 成员管理（队长和管理员）：其他成员每人一个按钮，点开进那一页「成员操作」。 */
+    private void showMembers(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
-        if (t == null) {
-            sendTeamList(player, 1);
+        if (t == null || TeamData.roleIn(t, player.getUUID()) == TeamData.Role.MEMBER) {
+            showPanel(player);
             return;
         }
-        List<UUID> targets = data.pickerTargets(player.getUUID(), kind);
-        player.sendSystemMessage(header(TeamData.Text.pickerTitle(kind), 0x55FFFF));
-        if (targets.isEmpty()) {
-            player.sendSystemMessage(gray(TeamData.Text.noMembers()));
-        } else {
-            player.sendSystemMessage(gray(TeamData.Text.pickMember()));
-            int color = t.color().rgb;
-            for (UUID target : targets) {
-                player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                        .append(button(data.nameOf(target), color, Component.literal(TeamData.Text.H_PICK),
-                                () -> onPick(player, kind, target)))
-                        .append(gray(TeamData.Text.memberSuffix(TeamData.roleIn(t, target), isOnline(target)))));
+        List<Component> body = new ArrayList<>();
+        List<ActionButton> actions = new ArrayList<>();
+        List<UUID> others = new ArrayList<>();
+        for (UUID m : t.members) {
+            if (!m.equals(player.getUUID())) {
+                others.add(m);
             }
         }
-        player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(TeamData.Text.H_BACK_PANEL),
-                        () -> sendPanel(player))));
-    }
-
-    /** 点了名单里的一个人：移出、转让先确认（会改变别人的身份），任免管理员直接生效。 */
-    private void onPick(ServerPlayer player, TeamData.Picker kind, UUID target) {
-        switch (kind) {
-            case KICK -> sendConfirm(player, TeamData.Text.confirmKick(data.nameOf(target)),
-                    TeamData.Text.YES_KICK, 0xFF5555, () -> after(player, data.kick(player.getUUID(), target)));
-            case TRANSFER -> sendConfirm(player, TeamData.Text.confirmTransfer(data.nameOf(target)),
-                    TeamData.Text.YES_TRANSFER, 0xFFFF55, () -> after(player, data.transfer(player.getUUID(), target)));
-            case PROMOTE -> after(player, data.promote(player.getUUID(), target));
-            default -> after(player, data.demote(player.getUUID(), target));
+        if (others.isEmpty()) {
+            body.add(gray(TeamData.Text.noMembers()));
+        } else {
+            body.add(gray(TeamData.Text.pickMember()));
+            for (UUID target : others) {
+                actions.add(dialogs.dialogButton(memberRow(t, target, t.color().rgb),
+                        Component.literal(TeamData.Text.H_PICK), () -> showMemberActions(player, target)));
+            }
         }
+        player.openDialog(Holder.direct(dialogs.dialogPage(styled(TeamData.Text.MEMBERS, 0xFFFF55, true), body,
+                actions, dialogs.dialogBack(TeamData.Text.H_BACK_PANEL, () -> showPanel(player)))));
     }
 
-    /** 确认卡：一句话 + [ 确认 ] [ 取消 ]。取消什么都不动，回到队伍面板。 */
-    private void sendConfirm(ServerPlayer player, String text, String yesLabel, int yesColor, Runnable yes) {
-        player.sendSystemMessage(gray("  " + text));
-        player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                .append(button(yesLabel, yesColor, Component.literal(TeamData.Text.H_YES), yes))
-                .append(Component.literal("    "))
-                .append(button(TeamData.Text.CANCEL, 0xAAAAAA, Component.literal(TeamData.Text.H_CANCEL), () -> {
-                    player.sendSystemMessage(gray(TeamData.Text.CANCELLED));
-                    sendPanel(player);
-                })));
+    /**
+     * 成员操作：对这一个成员能做的事，按双方身份显示（与原来四个选成员页能点到的成员同一套规则，
+     * {@link TeamData#pickerTargets}）：任命 / 取消管理员点了直接生效；转让队长、移出成员先弹确认。
+     */
+    private void showMemberActions(ServerPlayer player, UUID target) {
+        TeamData.Team t = data.teamOf(player.getUUID());
+        TeamData.Role me = t == null ? null : TeamData.roleIn(t, player.getUUID());
+        if (t == null || me == TeamData.Role.MEMBER || !t.members.contains(target)) {
+            showMembers(player);
+            return;
+        }
+        List<ActionButton> actions = new ArrayList<>();
+        if (data.pickerTargets(player.getUUID(), TeamData.Picker.PROMOTE).contains(target)) {
+            actions.add(dialogs.dialogButton(TeamData.Text.PROMOTE, 0x55FFFF,
+                    Component.literal(TeamData.Text.H_PROMOTE),
+                    () -> after(player, data.promote(player.getUUID(), target), () -> showMembers(player))));
+        }
+        if (data.pickerTargets(player.getUUID(), TeamData.Picker.DEMOTE).contains(target)) {
+            actions.add(dialogs.dialogButton(TeamData.Text.DEMOTE, 0xAAAAAA,
+                    Component.literal(TeamData.Text.H_DEMOTE),
+                    () -> after(player, data.demote(player.getUUID(), target), () -> showMembers(player))));
+        }
+        if (data.pickerTargets(player.getUUID(), TeamData.Picker.TRANSFER).contains(target)) {
+            actions.add(dialogs.dialogButton(TeamData.Text.TRANSFER, 0x55FFFF,
+                    Component.literal(TeamData.Text.H_TRANSFER),
+                    () -> askKickOrTransfer(player, TeamData.Picker.TRANSFER, target)));
+        }
+        if (data.pickerTargets(player.getUUID(), TeamData.Picker.KICK).contains(target)) {
+            actions.add(dialogs.dialogButton(TeamData.Text.KICK, 0xFFFF55,
+                    Component.literal(TeamData.Text.H_KICK), () -> askKickOrTransfer(player, TeamData.Picker.KICK, target)));
+        }
+        player.openDialog(Holder.direct(dialogs.dialogPage(memberRow(t, target, t.color().rgb), List.of(), actions,
+                dialogs.dialogBack(TeamData.Text.H_BACK_MEMBERS, () -> showMembers(player)))));
     }
 
-    // ------------------------------------------------------------------
-    // 邀请
-    // ------------------------------------------------------------------
-
-    /** 邀请名单：在线、没有队伍、且还没被本队邀请的玩家。 */
-    private void sendInvitePicker(ServerPlayer player, int page) {
+    /** 移出成员 / 转让队长：先弹确认（confirmation）；「取消」回成员管理并说一句「已取消。」。 */
+    private void askKickOrTransfer(ServerPlayer player, TeamData.Picker kind, UUID target) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
-            sendTeamList(player, 1);
+            showTeamList(player, 1);
+            return;
+        }
+        String name = data.nameOf(target);
+        boolean kick = kind == TeamData.Picker.KICK;
+        ActionButton yes = dialogs.dialogButton(kick ? TeamData.Text.YES_KICK : TeamData.Text.YES_TRANSFER,
+                kick ? 0xFF5555 : 0xFFFF55, Component.literal(TeamData.Text.H_YES),
+                () -> after(player, kick ? data.kick(player.getUUID(), target) : data.transfer(player.getUUID(), target),
+                        () -> showMembers(player)));
+        player.openDialog(Holder.direct(dialogs.dialogConfirm(
+                styled(TeamData.Text.pickerTitle(kind), kick ? 0xFF5555 : 0xFFFF55, true),
+                List.of(new PlainMessage(gray(kick ? TeamData.Text.confirmKick(name) : TeamData.Text.confirmTransfer(name)),
+                        PlainMessage.DEFAULT_WIDTH)),
+                yes, cancelTo(this::showMembers))));
+    }
+
+    /** 确认页的「取消」：什么都不变，说一句，回上一页（回调里拿得到点的人）。 */
+    private ActionButton cancelTo(Consumer<ServerPlayer> back) {
+        return dialogs.dialogButtonFor(TeamData.Text.CANCEL, 0xAAAAAA, Component.literal(TeamData.Text.H_CANCEL), p -> {
+            p.sendSystemMessage(gray(TeamData.Text.CANCELLED));
+            back.accept(p);
+        });
+    }
+
+    /**
+     * 邀请名单：在线、没队伍、没被邀请过的玩家每人一个按钮，点了就邀请；被邀请的人随即从名单里消失
+     * （本页重开）。底部「返回」回队伍面板。
+     */
+    private void showInviteList(ServerPlayer player, int page) {
+        TeamData.Team t = data.teamOf(player.getUUID());
+        if (t == null) {
+            showTeamList(player, 1);
             return;
         }
         try {
@@ -478,42 +534,45 @@ public final class TeamFlow {
                 }
                 targets.add(p);
             }
-            targets.sort((a, b) -> a.getScoreboardName().compareTo(b.getScoreboardName()));
+            targets.sort(Comparator.comparing(ServerPlayer::getScoreboardName));
             int size = pageSize();
             int pages = pageCount(targets.size(), size);
             int current = Math.min(Math.max(1, page), pages);
-            player.sendSystemMessage(header(TeamData.Text.INVITE, 0x55FFFF));
+            List<Component> body = new ArrayList<>();
+            List<ActionButton> actions = new ArrayList<>();
             if (targets.isEmpty()) {
-                player.sendSystemMessage(gray(TeamData.Text.noInvitees()));
+                body.add(gray(TeamData.Text.noInvitees()));
             } else {
-                player.sendSystemMessage(gray(TeamData.Text.listLine(
-                        size == Integer.MAX_VALUE ? null : current, pages, targets.size(),
-                        TeamData.Text.UNIT_INVITEES)));
+                body.add(gray(TeamData.Text.listLine(size == Integer.MAX_VALUE ? null : current, pages,
+                        targets.size(), TeamData.Text.UNIT_INVITEES)));
                 int from = (current - 1) * size;
                 int to = (int) Math.min((long) targets.size(), (long) from + size);
                 for (ServerPlayer target : targets.subList(from, to)) {
-                    // 目标按名字捕获进闭包，执行时重查：名单随玩家进出在变，名字才是身份
-                    final String name = target.getScoreboardName();
-                    player.sendSystemMessage(Component.empty().append(Component.literal(" "))
-                            .append(button(TeamData.Text.INVITE_BUTTON, 0x55FF55,
-                                    Component.literal(TeamData.Text.H_INVITE_ONE), () -> doInvite(player, name)))
-                            .append(Component.literal(" "))
-                            .append(styled(name, 0x55FF55, false)));
+                    final String name = target.getScoreboardName();     // 目标按名字捕获，执行时重查
+                    actions.add(dialogs.dialogButton(name, 0x55FF55, Component.literal(TeamData.Text.H_INVITE_ONE),
+                            () -> doInvite(player, name, current)));
+                }
+                if (current > 1) {
+                    actions.add(dialogs.dialogButton(TeamData.Text.PREV, 0x55FFFF,
+                            Component.literal(TeamData.Text.H_PREV), () -> showInviteList(player, current - 1)));
+                }
+                if (current < pages) {
+                    actions.add(dialogs.dialogButton(TeamData.Text.NEXT, 0x55FFFF,
+                            Component.literal(TeamData.Text.H_NEXT), () -> showInviteList(player, current + 1)));
                 }
             }
-            final int cur = current;
-            nav(player, targets.isEmpty() ? 0 : cur, pages, TeamData.Text.H_BACK_PANEL,
-                    () -> sendInvitePicker(player, cur - 1), () -> sendInvitePicker(player, cur + 1),
-                    () -> sendPanel(player));
+            player.openDialog(Holder.direct(dialogs.dialogPage(styled(TeamData.Text.INVITE, 0x55FFFF, true), body,
+                    actions, dialogs.dialogBack(TeamData.Text.H_BACK_PANEL, () -> showPanel(player)))));
         } catch (Exception e) {
-            log.warn("发送邀请名单失败（{}）: {}", player.getScoreboardName(), e.toString());
+            log.warn("打开邀请名单失败（{}）: {}", player.getScoreboardName(), e.toString());
         }
     }
 
-    private void doInvite(ServerPlayer player, String targetName) {
+    private void doInvite(ServerPlayer player, String targetName, int page) {
         ServerPlayer target = server.getPlayerList().getPlayerByName(targetName);
         if (target == null || target.hasDisconnected()) {
             sendFail(player, red(TeamData.Text.gone(targetName)));
+            showInviteList(player, page);   // 名单变了，顺手重开
             return;
         }
         TeamData.Result r = data.invite(player.getUUID(), target.getUUID(), target.getScoreboardName(),
@@ -523,9 +582,10 @@ public final class TeamFlow {
         if (r.ok && t != null) {
             sendInvitation(target, player.getScoreboardName(), t);
         }
+        showInviteList(player, page);   // 被邀请的人已从名单里消失
     }
 
-    /** 给被邀请的人两张按钮：同意 / 拒绝。队伍 id 封进闭包，过期或队伍没了点了会如实说。 */
+    /** 给被邀请的人两张按钮（被动，仍走聊天：对方可能正在打架，突然弹窗会打断）。队伍 id 封进闭包，过期或队伍没了点了会如实说。 */
     private void sendInvitation(ServerPlayer target, String inviterName, TeamData.Team t) {
         target.sendSystemMessage(Component.empty()
                 .append(styled(inviterName, 0x55FF55, false))
@@ -572,7 +632,7 @@ public final class TeamFlow {
     private void showRenameDialog(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
-            sendTeamList(player, 1);
+            showTeamList(player, 1);
             return;
         }
         String key = actions.registerDialogAction((p, tag) ->
@@ -585,7 +645,7 @@ public final class TeamFlow {
     private void showRecolorDialog(ServerPlayer player) {
         TeamData.Team t = data.teamOf(player.getUUID());
         if (t == null) {
-            sendTeamList(player, 1);
+            showTeamList(player, 1);
             return;
         }
         List<ActionButton> actions = new ArrayList<>();
@@ -673,8 +733,13 @@ public final class TeamFlow {
     // 结果投递
     // ------------------------------------------------------------------
 
-    /** 一次操作做完：成了就刷新镜像与存盘、把该给的话发出去，再重开该开的那一页。 */
+    /** 一次操作做完：成了就刷新镜像与存盘、把该给的话发出去，再重开队伍面板（没队伍了开队伍列表）。 */
     private void after(ServerPlayer actor, TeamData.Result r) {
+        after(actor, r, null);
+    }
+
+    /** 同上，但成了之后重开调用方所在的那一页（设置 / 成员管理）；reopen 为 null 就是队伍面板。 */
+    private void after(ServerPlayer actor, TeamData.Result r, Runnable reopen) {
         if (r.ok) {
             changed();
         }
@@ -683,9 +748,11 @@ public final class TeamFlow {
             return;
         }
         if (data.teamOf(actor.getUUID()) == null) {
-            sendTeamList(actor, 1);  // 退出、解散之后没有队伍了，回到队伍列表
+            showTeamList(actor, 1);  // 退出、解散之后没有队伍了，回到队伍列表
+        } else if (reopen != null) {
+            reopen.run();
         } else {
-            sendPanel(actor);
+            showPanel(actor);
         }
     }
 
@@ -867,29 +934,6 @@ public final class TeamFlow {
 
     private static int pageCount(int total, int size) {
         return total <= 0 ? 1 : (total - 1) / size + 1;
-    }
-
-    /** 翻页与返回：翻不了的那一头不显示按钮。 */
-    private void nav(ServerPlayer player, int current, int pages, String backHover,
-                     Runnable prev, Runnable next, Runnable back) {
-        MutableComponent nav = Component.empty().append(Component.literal(" "));
-        if (current > 1) {
-            nav.append(button(TeamData.Text.PREV, 0x55FFFF, Component.literal(TeamData.Text.H_PREV), prev))
-                    .append(Component.literal(" "));
-        }
-        if (current > 0 && current < pages) {
-            nav.append(button(TeamData.Text.NEXT, 0x55FFFF, Component.literal(TeamData.Text.H_NEXT), next))
-                    .append(Component.literal(" "));
-        }
-        nav.append(button(TeamData.Text.BACK, 0xFF5555, Component.literal(backHover), back));
-        player.sendSystemMessage(nav);
-    }
-
-    /** 表头一行：标题在正中，两边各一串 ✦（与 MenuFlow 的表头同一个写法）。 */
-    private static Component header(String title, int rgb) {
-        return Component.literal("✦✦✦✦✦✦✦✦").withStyle(ChatFormatting.DARK_GRAY)
-                .append(styled(" " + title + " ", rgb, true))
-                .append(Component.literal("✦✦✦✦✦✦✦✦").withStyle(ChatFormatting.DARK_GRAY));
     }
 
     private static MutableComponent styled(String text, int rgb, boolean bold) {

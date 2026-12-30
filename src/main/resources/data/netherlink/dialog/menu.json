@@ -1,0 +1,70 @@
+{
+  "type": "minecraft:multi_action",
+  "title": "✦ 菜单 ✦",
+  "can_close_with_escape": true,
+  "pause": false,
+  "columns": 2,
+  "actions": [
+    {
+      "label": {
+        "text": "传送",
+        "color": "aqua"
+      },
+      "tooltip": "传送到玩家、死亡点、重生点，或把别人拉过来",
+      "action": {
+        "type": "minecraft:custom",
+        "id": "netherlink:menu_teleport"
+      }
+    },
+    {
+      "label": {
+        "text": "组队",
+        "color": "blue"
+      },
+      "tooltip": "创建或加入队伍；已有队伍的直接进队伍面板",
+      "action": {
+        "type": "minecraft:custom",
+        "id": "netherlink:menu_team"
+      }
+    },
+    {
+      "label": {
+        "text": "功能",
+        "color": "yellow"
+      },
+      "tooltip": "末影箱、展示与赠送",
+      "action": {
+        "type": "minecraft:custom",
+        "id": "netherlink:menu_tools"
+      }
+    },
+    {
+      "label": {
+        "text": "福利",
+        "color": "green"
+      },
+      "tooltip": "免费福利，点开看看",
+      "action": {
+        "type": "minecraft:custom",
+        "id": "netherlink:menu_welfare"
+      }
+    },
+    {
+      "label": {
+        "text": "我的好感",
+        "color": "gray"
+      },
+      "tooltip": "看看自己的好感，可以隐藏或公开",
+      "action": {
+        "type": "minecraft:custom",
+        "id": "netherlink:menu_karma"
+      }
+    }
+  ],
+  "exit_action": {
+    "label": {
+      "text": "关闭",
+      "color": "gray"
+    }
+  }
+}

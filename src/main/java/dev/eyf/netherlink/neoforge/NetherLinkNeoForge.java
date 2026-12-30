@@ -141,8 +141,10 @@ public class NetherLinkNeoForge {
         teamFlow.loadData();     // 队伍（netherlink-team-data.json）；顺手把队伍镜像到记分板，给成员名字上色
         teamFlow.setLabel(menuFlow.config().itemTeam);
         teamFlow.setMainMenu(menuFlow::openMainMenu);
+        teamFlow.setDialogHost(menuFlow);   // 队伍页面是弹窗，画法与按钮回调用 MenuFlow 那一套
         // 菜单音效：点按钮的那一声在 ActionFlow 里放（队伍菜单的按钮也从那里过），办成 / 没办成的在队伍结果处放
         actionFlow.setMenuClickSound(menuFlow::playClick);
+        actionFlow.setDialogPages(menuFlow::openDialogPage);   // G 键根菜单的点击 → 按玩家现开那一页
         teamFlow.setResultSounds(menuFlow::playSuccess, menuFlow::playFail);
         actionFlow.setResultSounds(menuFlow::playSuccess, menuFlow::playFail);   // AstrBot 确认卡的结果音
         if (teamFlow.enabled()) {
