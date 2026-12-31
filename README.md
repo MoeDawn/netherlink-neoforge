@@ -43,7 +43,7 @@ Minecraft **NeoForge** 服务端模组，与 [AstrBot 侧的 NetherLink 插件](
 ## 安装
 
 1. **下载 Release**
-   从 [Releases](https://github.com/MoeDawn/netherlink-neoforge/releases) 下载 `netherlink-neoforge-0.0.13.jar`
+   从 [Releases](https://github.com/MoeDawn/netherlink-neoforge/releases) 下载 `netherlink-neoforge-0.0.14.jar`
 
 2. **放入服务端**
    把 jar 放进服务器的 `mods/` 目录，重启服务器
@@ -265,7 +265,7 @@ cd netherlink-neoforge
 ./build.cmd          # Windows
 ```
 
-产物：`build/libs/netherlink-neoforge-0.0.13.jar`
+产物：`build/libs/netherlink-neoforge-0.0.14.jar`
 
 > ⚠️ 若所在网络**无法直连 `maven.neoforged.net`**：`build.cmd` 已内置
 > `tools/neoforge-mirror.init.gradle`，会把依赖重定向到官方分发渠道
